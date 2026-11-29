@@ -139,10 +139,21 @@ export const ROLLS_REGISTER_SHAPE: Record<string, number> = {
   'Status': 7, 'Operation Order': 11,
 };
 
-/** The six states a roll can be in. Nothing else is a status. */
+/**
+ * The six states a roll can be in — spelled the way the sheet spells them.
+ *
+ * These are not names we get to choose. Column H of `Rolls Register` is
+ * written by the Apps Script with exactly these words, and the register
+ * holds years of rows carrying them. The portal had invented its own set
+ * ('Received' for `In stock`, 'Issued'/'Reported' for `At workshop`), which
+ * reads the same to a person and matches nothing to a filter: the plan
+ * screen asked for 'Received' against a register full of `In stock` and got
+ * an empty table, and the status chips counted every roll in All and none
+ * anywhere else.
+ */
 export const ROLL_STATUS = [
-  'Received', 'Planned', 'Handed over', 'Issued',
-  'Reported', 'Delivered', 'Closed',
+  'In stock', 'Planned', 'Handed over', 'At workshop',
+  'Delivered', 'Closed',
 ] as const;
 export type RollStatus = (typeof ROLL_STATUS)[number];
 
@@ -154,8 +165,8 @@ export type RollStatus = (typeof ROLL_STATUS)[number];
  * somebody has to remember to add when a new step appears.
  */
 export const ROLL_NEXT: Record<RollStatus, RollStatus[]> = {
-  Received: ['Planned', 'Handed over'],
-  Planned: ['Handed over'],
+  'In stock': ['Planned', 'Handed over'],
+  Planned: ['Handed over', 'In stock'],
   /*
    * Handed over, and not yet started.
    *
@@ -166,14 +177,88 @@ export const ROLL_NEXT: Record<RollStatus, RollStatus[]> = {
    * so the warehouse was inventing numbers for work it does not do and the
    * workshop had no step of its own to take.
    */
-  'Handed over': ['Issued'],
-  Issued: ['Reported'],
-  /* A job order can be reported in several batches, so Reported stays
-     reachable from itself. */
-  Reported: ['Reported', 'Delivered'],
+  'Handed over': ['At workshop'],
+  /* Production is reported batch by batch, and the roll stays at the
+     workshop the whole time: 'Reported' lives on the batch, never here. */
+  'At workshop': ['Delivered'],
   Delivered: ['Closed'],
   Closed: [],
 };
+
+/**
+ * The words the portal used to write, and what each one meant.
+ *
+ * Rows written by the portal before the vocabulary was corrected are still
+ * in the register, so reading has to understand both. Writing only ever
+ * uses the sheet's words, which is how the old spellings die out.
+ */
+const ROLL_STATUS_ALIASES: Record<string, RollStatus> = {
+  'received': 'In stock',
+  'in stock': 'In stock',
+  'instock': 'In stock',
+  'planned': 'Planned',
+  'handed over': 'Handed over',
+  'handedover': 'Handed over',
+  'issued': 'At workshop',
+  'reported': 'At workshop',
+  'at workshop': 'At workshop',
+  'atworkshop': 'At workshop',
+  'delivered': 'Delivered',
+  'closed': 'Closed',
+};
+
+/**
+ * One roll status, as the portal should see it.
+ *
+ * Anything the sheet holds that is none of the six comes back unchanged
+ * rather than being forced into the nearest one: a row somebody typed by
+ * hand is a row to show and ask about, not a row to quietly relabel.
+ */
+export function normaliseRollStatus(value: unknown): string {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  return ROLL_STATUS_ALIASES[raw.toLowerCase()] ?? raw;
+}
+
+/**
+ * A job order's three states, in the sheet's words.
+ *
+ * `Rolls Workshop` column O holds `At workshop` while production runs,
+ * `Delivered` once the warehouse has closed it, and `Closed` after a
+ * manager reviews it. There is no 'Issued' and no 'Reported' — the portal
+ * asked for both, which is why Reconciliation's "At workshop" chip counted
+ * nothing while All counted everything.
+ */
+export const JOB_STATUS = ['At workshop', 'Delivered', 'Closed'] as const;
+export type JobStatus = (typeof JOB_STATUS)[number];
+
+const JOB_STATUS_ALIASES: Record<string, JobStatus> = {
+  'issued': 'At workshop',
+  'reported': 'At workshop',
+  'at workshop': 'At workshop',
+  'atworkshop': 'At workshop',
+  'in production': 'At workshop',
+  'delivered': 'Delivered',
+  'closed': 'Closed',
+};
+
+export function normaliseJobStatus(value: unknown): string {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  return JOB_STATUS_ALIASES[raw.toLowerCase()] ?? raw;
+}
+
+/**
+ * `Rolls Summury` — the roll catalogue, read only.
+ *
+ * Column A is the code and column B the name, and the Apps Script refuses a
+ * receiving line whose code is not in it (`Unknown roll code`). The portal
+ * offered a free-text box backed by whatever names were already in the
+ * register instead, so a typo became a new roll and the code never got
+ * written at all. The tab name is misspelled in the live sheet; the reader
+ * accepts either spelling.
+ */
+export const ROLLS_CATALOGUE_TABS = ['Rolls Summury', 'Rolls Summary'];
 
 /**
  * `Rolls Settings` — the planning constants, one per row.
@@ -204,12 +289,26 @@ export function orderNumber(value: unknown): string {
 export const SETTINGS_TAB = 'Rolls Settings';
 
 export const ROLLS_WORKSHOP_TAB = 'Rolls Workshop';
+/**
+ * `Rolls Workshop` — one row per job order, 26 columns wide.
+ *
+ * The map stopped at R, which is where the Apps Script's `RL_HEAD.WS` only
+ * gets going: S through Z hold what the workshop reported against what the
+ * warehouse received, and grade C has a column at each end. Reconciliation
+ * was adding A + B and calling it "good pieces", so every job order with C
+ * in it looked short by exactly the number of C pieces in it.
+ */
 export const ROLLS_WORKSHOP = {
   operationOrder: 0, issued: 1, issuedBy: 2, rolls: 3, meters: 4,
   expectedUnits: 5, gradeA: 6, gradeB: 7,
   fabricationWaste: 8, materialWaste: 9, dryClean: 10,
   delivered: 11, deliveredBy: 12, variance: 13, status: 14,
   note: 15, rollIds: 16, flag: 17,
+  /* What the workshop itself reported, before the warehouse counted it. */
+  workshopTotal: 18, workshopA: 19, workshopB: 20,
+  workshopBy: 21, workshopAt: 22, workshopNote: 23, workshopC: 24,
+  /* Received grade C, the pair of `gradeA` and `gradeB` above. */
+  gradeC: 25,
 } as const;
 
 /* ======================================== quality ========================= */
@@ -249,6 +348,18 @@ export const QC = {
 /* ======================================== history ========================= */
 
 export const AUDIT_TAB = 'App Audit Log';
+
+/**
+ * `App Audit Log` — one row per block of transaction rows written.
+ *
+ * The Apps Script writes it on every save and reads it back when something
+ * has to be rebuilt: it is the only record of what a transfer contained
+ * once the batch that tracked it has gone. Eleven columns, in this order.
+ */
+export const AUDIT = {
+  at: 0, byEmail: 1, by: 2, txId: 3, firstRow: 4,
+  kind: 5, reference: 6, items: 7, rows: 8, note: 9, type: 10,
+} as const;
 export const CHANGE_TAB = 'App Change Log';
 
 /**
@@ -421,6 +532,31 @@ export const WAREHOUSE_PURPOSE: Record<string, string> = {
 export const RECEIVING_WAREHOUSE = 'WH-01';
 
 /**
+ * Where pieces coming back from the workshop land, and where they go next.
+ *
+ * `rlPostStock_` in the Apps Script books a workshop receipt as one Receiving
+ * into WH-03 followed by four Transfers out of it — grade A to the selling
+ * shelf, Global to its own shelf beside it, B and C to the seconds warehouse.
+ * WH-03 is a staging step rather than a destination: it exists so the total
+ * the workshop handed over is one movement that can be matched against the
+ * paper, before the grades go their separate ways.
+ *
+ * Not WH-01. That is where supplier deliveries land, and a workshop receipt
+ * booked there is indistinguishable from fabric arriving on a lorry.
+ */
+export const WORKSHOP_RECEIVING_WAREHOUSE = 'WH-03';
+
+/** Grade by grade, where a received piece belongs. */
+export const WORKSHOP_GRADE_DESTINATIONS = {
+  /** Grade A for the local market. */
+  localA: { warehouse: 'WH-02', location: 'Local' },
+  /** Grade A set aside for the global store — the same quality. */
+  globalA: { warehouse: 'WH-02', location: 'Global' },
+  gradeB: { warehouse: 'WH-04', location: 'B' },
+  gradeC: { warehouse: 'WH-04', location: 'C' },
+} as const;
+
+/**
  * Where a return may go.
  *
  * The Apps Script's rule: "A return goes to WH-02 or WH-05 only". WH-02 is
@@ -486,4 +622,70 @@ export const TX_TYPES: Record<string, TxType> = {
   /* The two that can move a balance with no physical movement behind them. */
   SHORTAGE: { kind: 'Shortage & Over', mode: 'sel', locationRequired: true, managerOnly: true },
   OPENBAL: { kind: 'Open Balance', mode: 'in', locationRequired: true, managerOnly: true },
+};
+
+/* ============================ the rolls logs and reading tabs ============ */
+
+/**
+ * `Rolls Events` — every action in the rolls cycle, append-only.
+ *
+ * `rlLog_` writes one of these on every single write the Apps Script makes.
+ * The portal wrote none: it kept its own audit rows in Postgres, which is a
+ * real trail but an invisible one to anybody reading the sheet — and the two
+ * systems writing the same register with only one of them logging is how a
+ * row ends up with no explanation at all.
+ */
+export const ROLLS_EVENTS_TAB = 'Rolls Events';
+export const ROLLS_EVENTS_HEAD = [
+  'At (GMT)', 'Action', 'By (email)', 'By (name)', 'Reference', 'Detail', 'TxID',
+];
+export const ROLLS_EVENTS = {
+  at: 0, action: 1, byEmail: 2, byName: 3, reference: 4, detail: 5, txId: 6,
+} as const;
+
+/**
+ * `Rolls Plan Log` — what changed in the plan, and what it was before.
+ *
+ * Added / Priority / Planned date / Note / Removed, each with its before and
+ * after. The History screen has a "Plan changes" toggle that had no source.
+ */
+export const ROLLS_PLAN_LOG_TAB = 'Rolls Plan Log';
+export const ROLLS_PLAN_LOG_HEAD = [
+  'At (GMT)', 'By (email)', 'By (name)', 'Roll ID', 'Change', 'Before', 'After', 'TxID',
+];
+
+/**
+ * The two tabs a person reads instead of opening the app.
+ *
+ * Rebuilt from the register after every write — nothing is ever typed in
+ * them. `Rolls Tracker` follows one roll from the supplier to the end;
+ * `Rolls Receipts` is one row per patch received. Both were going stale the
+ * moment anybody used the portal instead of the Apps Script.
+ */
+export const ROLLS_TRACKER_TAB = 'Rolls Tracker';
+export const ROLLS_TRACKER_HEAD = [
+  'Roll ID', 'Roll (Top) Name', 'Roll Code', 'Supplier CTN', 'P.O (Q.D)',
+  'Meters', 'Received On', 'Received By', 'Stage', 'Operation Order (J.O)',
+  'Sent to Workshop On', 'Expected Units', 'Workshop Reported (Units)',
+  'Received Back (Units)', 'Receipts', 'Last Receipt On', 'Still Out (Units)',
+  'Completed On', 'Note',
+];
+
+export const ROLLS_RECEIPTS_TAB = 'Rolls Receipts';
+export const ROLLS_RECEIPTS_HEAD = [
+  'Received On', 'Operation Order (J.O)', 'Roll (Top) Name', 'Supplier CTN',
+  'Batch #', 'Workshop Reported (Units)', 'Received A (A+ & A)', 'Received B',
+  'Received C', 'Received Total', 'Difference vs Reported',
+  'Running Total Received', 'Expected Units', 'Still Out (Units)',
+  'Received By', 'Status', 'Note',
+];
+
+/** How a roll's status reads to somebody looking at the tracker tab. */
+export const ROLL_STAGE_WORDS: Record<string, string> = {
+  'In stock': 'In warehouse',
+  Planned: 'Planned for workshop',
+  'Handed over': 'Handed to workshop',
+  'At workshop': 'At workshop',
+  Delivered: 'Complete — all received',
+  Closed: 'Complete — closed',
 };

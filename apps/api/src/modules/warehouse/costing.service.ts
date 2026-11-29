@@ -431,8 +431,66 @@ export class WarehouseCostingService {
       .filter((r) => r.make > 0)
       .sort((a, b) => (a.weeksOfCover ?? 999) - (b.weeksOfCover ?? 999));
 
+    /*
+     * The headline figures the Apps Script's Planning screen leads with.
+     *
+     * The portal showed three tiles and a table, which answers "what is the
+     * plan" but not "is anything wrong" — and the second is the question
+     * somebody opens this screen with. All of these are counted from the
+     * same rows as the table underneath, so a card cannot drift from it.
+     */
+
+    /* Cannot cover even the production lead time: these are late already. */
+    const makeNow = rows.filter(
+      (r) => r.weeksOfCover !== null && r.weeksOfCover < PRODUCTION_WEEKS);
+    /* Covered for now, short before the next run would land. */
+    const planSoon = rows.filter((r) => !makeNow.includes(r));
+
+    /* Everything that sold, whether or not it needs making — the
+       denominator of "how much of the range is covered". */
+    const selling = [...sold.keys()];
+    const covered = selling.filter((item) => {
+      const qty = sold.get(item) ?? 0;
+      const perWeek = (qty / weeks) * (1 + boostPct / 100);
+      if (perWeek <= 0) return true;
+      const have = onHand.get(item) ?? 0;
+      return have / perWeek >= PRODUCTION_WEEKS + safetyDays / 7;
+    });
+
+    const pacePerWeek = [...sold.values()]
+      .reduce((t, q) => t + (q / weeks) * (1 + boostPct / 100), 0);
+    const sellable = [...onHand.values()].reduce((t, n) => t + n, 0);
+
+    /* Where the fabric is, so "order more" and "plan what we have" stay
+       two different answers. */
+    const rolls = await this.rolls.rolls();
+    const inStock = rolls.filter((r) => r.status === 'In stock');
+    const planned = rolls.filter((r) => r.status === 'Planned');
+    const metresOf = (list: typeof rolls) =>
+      round(list.reduce((t, r) => t + (Number(r.meters) || 0), 0));
+
+    /* Pieces still owed by the workshop: expected against received, on the
+       job orders that have not closed. */
+    const jobs = await this.rolls.jobOrders();
+    const live = jobs.filter((j) => j.status === 'At workshop');
+    const coming = live.reduce((t, j) => {
+      const back = (Number(j.gradeA) || 0) + (Number(j.gradeB) || 0)
+        + (Number(j.gradeC) || 0);
+      return t + Math.max(0, (Number(j.expectedUnits) || 0) - back);
+    }, 0);
+
+    const metresNeeded = round(rows.reduce((t, r) => t + r.metres, 0));
+    const metresAvailable = metresOf(inStock) + metresOf(planned);
+    /* What is short, in rolls, at the size a roll actually arrives in —
+       an average rather than a constant, because suppliers vary. */
+    const averageRoll = rolls.length
+      ? metresOf(rolls) / rolls.length : 0;
+    const shortMetres = Math.max(0, metresNeeded - metresAvailable);
+
     return {
       weeks,
+      safetyDays,
+      boostPct,
       allowance: {
         shortagePct: all.shortagePct,
         checkPct: all.checkPct,
@@ -445,6 +503,78 @@ export class WarehouseCostingService {
         pieces: rows.reduce((n, r) => n + r.make, 0),
         metres: round(rows.reduce((n, r) => n + r.metres, 0)),
       },
+      headline: {
+        makeNow: makeNow.length,
+        itemsSelling: selling.length,
+        /* Of everything that sells, how much has enough cover. */
+        coveredPct: selling.length
+          ? Math.round((covered.length / selling.length) * 100) : 100,
+      },
+      cards: {
+        makeNow: { items: makeNow.length,
+                   pieces: makeNow.reduce((t, r) => t + r.make, 0) },
+        planSoon: { items: planSoon.length,
+                    pieces: planSoon.reduce((t, r) => t + r.make, 0) },
+        /* Weeks the whole sellable shelf would last at today's pace. */
+        stockCover: pacePerWeek > 0 ? round(sellable / pacePerWeek) : null,
+        rollsToPlan: { rolls: inStock.length, metres: metresOf(inStock) },
+        rollsToHold: { rolls: planned.length, metres: metresOf(planned) },
+        rollsToOrder: {
+          metres: round(shortMetres),
+          rolls: averageRoll > 0 ? Math.ceil(shortMetres / averageRoll) : 0,
+        },
+        expectedNext30: Math.round(pacePerWeek * (30 / 7)),
+        sellableStock: sellable,
+        comingFromWorkshop: { pieces: coming, jobOrders: live.length },
+        fabricToUse: { needed: metresNeeded, available: round(metresAvailable) },
+      },
+    };
+  }
+
+  /**
+   * What a day in the workshop costs, and what each open job order carries.
+   *
+   * The Apps Script's own arithmetic, kept as it is rather than improved:
+   * the month's rent, utilities, salaries and indirect expenses divided by
+   * thirty, then split evenly across the job orders currently open.
+   *
+   * Both of those are arguable. Thirty is not the length of any particular
+   * month, and an even split charges a job order with one roll in it the
+   * same as one with six. They are left alone because the figure's job is to
+   * be comparable with yesterday's, and because the Apps Script is what the
+   * business has been reading — changing the formula silently would make
+   * every historical number mean something different.
+   *
+   * Admin only, which is enforced on the route rather than here.
+   */
+  async workshopDayCost(month?: string) {
+    const all = await this.readAll();
+    const at = month && /^\d{4}-\d{2}$/.test(month)
+      ? month
+      : DateTime.now().setZone(TZ).toFormat('yyyy-LL');
+
+    const salaries = Number(all.salaries?.[at] ?? 0);
+    const indirect = Number(all.indirect?.[at] ?? 0);
+    const monthly = all.rent + all.utilities + salaries + indirect;
+    /* Thirty, flat, whatever the month is — the Apps Script's divisor. */
+    const perDay = monthly / 30;
+
+    const jobs = await this.rolls.jobOrders();
+    const open = jobs.filter((j) => j.status === 'At workshop');
+    const perJobOrder = open.length ? perDay / open.length : 0;
+
+    return {
+      month: at,
+      monthly: {
+        rent: all.rent, utilities: all.utilities, salaries, indirect,
+        total: round(monthly),
+      },
+      perDay: round(perDay),
+      openJobOrders: open.length,
+      perJobOrder: round(perJobOrder),
+      /* Said plainly, because a figure with no salaries behind it reads as
+         a cheap month rather than an unfilled one. */
+      salariesMissing: !salaries,
     };
   }
 

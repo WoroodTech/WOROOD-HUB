@@ -301,6 +301,133 @@ export class WarehouseReturnsService {
     return out.sort((a, b) => Number(b.lastSent ?? 0) - Number(a.lastSent ?? 0));
   }
 
+  /**
+   * Register a patch sheet as sent — `batchLogSent_`.
+   *
+   * This is what *creates* the Patch Log row, and nothing in the portal was
+   * calling it. The portal could read the log, comment on it and change a
+   * status, but every row it read had been written by the Apps Script — so a
+   * patch printed from here was invisible to Quality and Operations, who are
+   * the only reason the log exists. `setPatchStatus` then refuses anything
+   * that is not `Sent`, so such a patch could not even be completed.
+   *
+   * Two different events share this call, and the difference matters:
+   *
+   * - `save` — the keeper saved orders onto the patch. This is what opens
+   *   the row, and it reopens one Quality had already closed, because more
+   *   orders on a closed patch is work nobody has checked.
+   * - `print` — somebody printed or downloaded the sheet. It counts a
+   *   reprint and never opens a row: printing a patch is not the same as
+   *   producing one, and a log where printing creates entries fills up with
+   *   patches that were only ever looked at.
+   */
+  async recordPatchSent(p: Principal, dto: {
+    patch: string;
+    /** `save` opens or reopens the row; `print` only counts a reprint. */
+    how?: 'save' | 'print';
+    orders?: number;
+    units?: number;
+  }) {
+    const patch = String(dto.patch ?? '').trim().replace(/^#/, '');
+    if (!patch) throw new BadRequestException('Which patch?');
+
+    const how = dto.how === 'print' ? 'print' : 'save';
+    const rows = await this.read(PATCH_LOG_TAB);
+    const now = sheetDate(DateTime.now().setZone(TZ));
+    const name = WarehouseSheetClient.safe(p.fullName ?? p.email ?? '');
+
+    let at = 0;
+    let row: any[] = [];
+    for (let i = 1; i < rows.length; i++) {
+      if (String(rows[i]?.[PATCH_LOG.patch] ?? '').trim().toLowerCase()
+          === patch.toLowerCase()) {
+        at = i + 1;
+        row = rows[i] ?? [];
+        break;
+      }
+    }
+
+    /* Printing a patch that is not in the log leaves the log alone and says
+       so, rather than inventing a row for a sheet nobody has saved. */
+    if (!at && how === 'print') {
+      return { ok: true, status: '', serial: 0, times: 0, created: false };
+    }
+
+    /* The serial runs down column M, independent of the patch number — a
+       patch can be reprinted and renumbered, and the serial is what a
+       printed copy carries. */
+    let serial = 0;
+    for (let i = 1; i < rows.length; i++) {
+      serial = Math.max(serial, Number(rows[i]?.[PATCH_LOG.serial]) || 0);
+    }
+
+    if (!at) {
+      const fresh = new Array(PATCH_LOG.serial + 1).fill('');
+      fresh[PATCH_LOG.patch] = WarehouseSheetClient.safe(patch);
+      fresh[PATCH_LOG.firstSent] = now;
+      fresh[PATCH_LOG.lastSent] = now;
+      fresh[PATCH_LOG.sentByEmail] = WarehouseSheetClient.safe(p.email ?? '');
+      fresh[PATCH_LOG.sentBy] = name;
+      fresh[PATCH_LOG.timesSent] = 0;
+      fresh[PATCH_LOG.orders] = Number(dto.orders) || 0;
+      fresh[PATCH_LOG.units] = Number(dto.units) || 0;
+      fresh[PATCH_LOG.status] = 'Sent';
+      fresh[PATCH_LOG.comments] = 0;
+      fresh[PATCH_LOG.serial] = serial + 1;
+
+      await this.sheet.append(PATCH_LOG_TAB, fresh);
+      await this.audit.write({
+        actorId: p.id, moduleKey: 'warehouse', action: 'warehouse.patch.sent',
+        entityType: 'warehouse_patch', entityId: patch,
+        payload: { how, created: true, serial: serial + 1 },
+      });
+
+      return { ok: true, status: 'Sent', serial: serial + 1, times: 0, created: true };
+    }
+
+    const was = String(row[PATCH_LOG.status] ?? '').trim();
+
+    /*
+     * The keeper added orders to a patch Quality had already closed.
+     *
+     * It opens again, and the two settlement columns are cleared with it: a
+     * patch that reads Complete with new orders on it tells Quality that
+     * somebody has checked work nobody has seen.
+     */
+    const reopened = how === 'save' && (was === 'Complete' || was === 'Resolved');
+    if (reopened) {
+      await this.sheet.write(PATCH_LOG_TAB, `B${at}:B${at}`, [[now]]);
+      await this.sheet.write(PATCH_LOG_TAB, `E${at}:E${at}`, [[name]]);
+      await this.sheet.write(PATCH_LOG_TAB, `I${at}:K${at}`, [['Sent', '', '']]);
+    }
+
+    let mine = Number(row[PATCH_LOG.serial]) || 0;
+    if (!mine) {
+      mine = serial + 1;
+      await this.sheet.write(PATCH_LOG_TAB, `M${at}:M${at}`, [[mine]]);
+    }
+
+    const times = (Number(row[PATCH_LOG.timesSent]) || 0) + (how === 'print' ? 1 : 0);
+    await this.sheet.write(PATCH_LOG_TAB, `C${at}:C${at}`, [[now]]);
+    await this.sheet.write(PATCH_LOG_TAB, `F${at}:H${at}`, [[
+      times,
+      Number(dto.orders) || Number(row[PATCH_LOG.orders]) || 0,
+      Number(dto.units) || Number(row[PATCH_LOG.units]) || 0,
+    ]]);
+
+    await this.audit.write({
+      actorId: p.id, moduleKey: 'warehouse', action: 'warehouse.patch.sent',
+      entityType: 'warehouse_patch', entityId: patch,
+      payload: { how, times, reopened, serial: mine },
+    });
+
+    return {
+      ok: true,
+      status: reopened ? 'Sent' : was,
+      serial: mine, times, created: false, reopened,
+    };
+  }
+
   /** The conversation on one patch, oldest first. */
   async comments(patch: string) {
     const rows = await this.read(BATCH_COMMENTS_TAB);

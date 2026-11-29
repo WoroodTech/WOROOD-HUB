@@ -14,8 +14,10 @@
  * production said and what quality counted is kept, not reconciled away.
  */
 import {
-  BadRequestException, Injectable, Logger, NotFoundException,
+  BadRequestException, Inject, Injectable, Logger, NotFoundException,
+  forwardRef,
 } from '@nestjs/common';
+import { WarehouseRollsService } from './rolls.service';
 import { DateTime } from 'luxon';
 import { Principal } from '../../common/auth';
 import { AuditService } from '../../core/core.module';
@@ -47,21 +49,66 @@ export const LOTS = {
 } as const;
 
 /**
- * A lot's states.
+ * A lot's states — spelled the way `Stages.gs` spells them.
  *
- * `Cut` means the metres are released and nobody has made anything from them
- * yet; `In production` that a quantity has been claimed; `Counted` that
- * quality has checked it; `With warehouse` that it has been handed over.
+ * These are not names we get to choose, and the portal had invented a set:
+ * `Cut`, `In production`, `Counted`, `With warehouse` against a sheet that
+ * writes `Production`, `Quality`, `Counted`, `Difference`, `Warehouse`. The
+ * same mistake as the roll statuses, and it bites harder here because the
+ * benches already filtered on the sheet's words while the guards and the
+ * writes used ours:
+ *
+ * - `count()` asked to move a lot to `Counted` from `Quality`, which was in
+ *   no map at all
+ * - `handOver()` wrote `With warehouse`, so the lot vanished from every
+ *   bench and the Apps Script stopped recognising it
+ * - `Difference` existed nowhere, so a lot whose count disagreed with
+ *   production could never be handed over — exactly the lot somebody most
+ *   needs to move
+ *
+ * `Difference` is a sibling of `Counted`, not a step after it: quality has
+ * counted either way, and the difference is what it found.
  */
-export const LOT_STATUS = ['Cut', 'In production', 'Counted', 'With warehouse'] as const;
+export const LOT_STATUS = [
+  'Production', 'Quality', 'Counted', 'Difference', 'Warehouse',
+] as const;
 export type LotStatus = (typeof LOT_STATUS)[number];
 
 const LOT_NEXT: Record<LotStatus, LotStatus[]> = {
-  Cut: ['In production'],
-  'In production': ['Counted'],
-  Counted: ['With warehouse'],
-  'With warehouse': [],
+  /* Cut, and waiting for somebody to make something from it. */
+  Production: ['Quality'],
+  /* A quantity has been claimed and is waiting to be counted. */
+  Quality: ['Counted', 'Difference'],
+  Counted: ['Warehouse'],
+  Difference: ['Warehouse'],
+  Warehouse: [],
 };
+
+/** The words the portal used to write, and what each one meant. */
+const LOT_STATUS_ALIASES: Record<string, LotStatus> = {
+  'cut': 'Production',
+  'production': 'Production',
+  'in production': 'Quality',
+  'quality': 'Quality',
+  'counted': 'Counted',
+  'difference': 'Difference',
+  'with warehouse': 'Warehouse',
+  'warehouse': 'Warehouse',
+};
+
+/**
+ * One lot status, as the portal should see it.
+ *
+ * `In production` maps to `Quality` rather than to `Production`, which
+ * reads backwards until you see what each system meant by it: the portal
+ * wrote `In production` at the point the Apps Script writes `Quality` —
+ * when a quantity has been claimed and is waiting to be counted.
+ */
+export function normaliseLotStatus(value: unknown): string {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  return LOT_STATUS_ALIASES[raw.toLowerCase()] ?? raw;
+}
 
 @Injectable()
 export class WarehouseStagesService {
@@ -70,6 +117,10 @@ export class WarehouseStagesService {
   constructor(
     private readonly sheet: WarehouseSheetClient,
     private readonly audit: AuditService,
+    /* Sending a lot to the warehouse reports a batch against the job
+       order, which is the rolls cycle's business, not the stages'. */
+    @Inject(forwardRef(() => WarehouseRollsService))
+    private readonly rolls: WarehouseRollsService,
   ) {}
 
   /* ---------------------------------------------------------- reads -- */
@@ -99,7 +150,7 @@ export class WarehouseStagesService {
         /* What production claimed, less what quality counted. Negative means
            pieces went missing between the two; it stays visible. */
         difference: num(r[LOTS.difference]),
-        status: String(r[LOTS.status] ?? '').trim(),
+        status: normaliseLotStatus(r[LOTS.status]),
         toWarehouseAt: r[LOTS.toWarehouseAt] ?? '',
         toWarehouseBy: String(r[LOTS.toWarehouseBy] ?? '').trim(),
         note: String(r[LOTS.note] ?? '').trim(),
@@ -373,7 +424,7 @@ export class WarehouseStagesService {
     row[LOTS.meters] = meters;
     row[LOTS.cutAt] = sheetDate(DateTime.now().setZone(TZ));
     row[LOTS.cutBy] = WarehouseSheetClient.safe(who(p));
-    row[LOTS.status] = 'Cut';
+    row[LOTS.status] = 'Production';
     row[LOTS.note] = WarehouseSheetClient.safe(dto.note ?? '');
 
     await this.sheet.append(LOTS_TAB, row);
@@ -425,7 +476,7 @@ export class WarehouseStagesService {
     operationOrder: string; lot: number; quantity: number; note?: string;
   }) {
     const lot = await this.mustFindLot(dto.operationOrder, dto.lot);
-    this.assertCanMoveTo(lot, 'In production');
+    this.assertCanMoveTo(lot, 'Quality');
 
     const qty = whole(dto.quantity, 'The quantity');
     if (qty < 1) throw new BadRequestException('Enter how many pieces were made.');
@@ -434,7 +485,7 @@ export class WarehouseStagesService {
     await this.sheet.write(LOTS_TAB, `F${at}:H${at}`, [[
       qty, sheetDate(DateTime.now().setZone(TZ)), WarehouseSheetClient.safe(who(p)),
     ]]);
-    await this.sheet.write(LOTS_TAB, `M${at}:M${at}`, [['In production']]);
+    await this.sheet.write(LOTS_TAB, `M${at}:M${at}`, [['Quality']]);
     if (dto.note) {
       await this.sheet.write(LOTS_TAB, `P${at}:P${at}`,
         [[WarehouseSheetClient.safe(dto.note)]]);
@@ -461,17 +512,27 @@ export class WarehouseStagesService {
     operationOrder: string; lot: number; counted: number; note?: string;
   }) {
     const lot = await this.mustFindLot(dto.operationOrder, dto.lot);
-    this.assertCanMoveTo(lot, 'Counted');
 
     const counted = whole(dto.counted, 'The count');
     const difference = counted - lot.productionQty;
+    /*
+     * The status records what was found, not just that counting happened.
+     *
+     * `Difference` is the whole reason quality counts at all: a lot where
+     * the count matches and one where it does not are two different things
+     * to everybody downstream, and the Apps Script writes them as two
+     * different words. The portal wrote `Counted` either way and the
+     * disagreement disappeared.
+     */
+    const outcome: LotStatus = difference === 0 ? 'Counted' : 'Difference';
+    this.assertCanMoveTo(lot, outcome);
 
     const at = lot.rowNumber;
     await this.sheet.write(LOTS_TAB, `I${at}:L${at}`, [[
       counted, sheetDate(DateTime.now().setZone(TZ)),
       WarehouseSheetClient.safe(who(p)), difference,
     ]]);
-    await this.sheet.write(LOTS_TAB, `M${at}:M${at}`, [['Counted']]);
+    await this.sheet.write(LOTS_TAB, `M${at}:M${at}`, [[outcome]]);
     if (dto.note) {
       await this.sheet.write(LOTS_TAB, `P${at}:P${at}`,
         [[WarehouseSheetClient.safe(dto.note)]]);
@@ -482,39 +543,112 @@ export class WarehouseStagesService {
       entityType: 'warehouse_job_order', entityId: lot.operationOrder,
       payload: {
         lot: lot.lot, counted, productionSaid: lot.productionQty, difference,
+        outcome,
       },
     });
 
-    return { ok: true, difference };
+    return { ok: true, difference, status: outcome };
   }
 
   /**
-   * Hand a counted lot to the warehouse.
+   * Hand a counted lot to the warehouse — `stageQSend`.
    *
-   * This records the handover and nothing else. The stock itself arrives
-   * through the job order's batch receive, which is where it is counted
-   * against the ledger — two paths writing the same pieces would double
-   * them.
+   * This did not just record a handover. In `Stages.gs` it calls
+   * `rlReport_`, which is what **creates the batch** on the job order: the
+   * grades quality split the count into, and `fin` when this is the last
+   * lot. The portal wrote the lot's own row and stopped, so nothing ever
+   * reached `Rolls Batches` from here — which means every lot quality sent
+   * to the warehouse arrived invisibly. "Record receiving" had nothing in
+   * it because nothing had been reported.
+   *
+   * `last` is cutting finished **and** no other lot of this job order still
+   * outstanding. It sets `fullyDelivered`, which is what lets the warehouse
+   * complete the order — so on a normal run nobody has to press "Close
+   * rolls" at all; the workshop closing its last lot says it.
+   *
+   * The grades go here rather than at receiving because quality is who
+   * sorted them. The warehouse counts them again on arrival, and the two
+   * figures side by side are the point of the receiving note.
    */
   async handOver(p: Principal, dto: {
-    operationOrder: string; lot: number; note?: string;
+    operationOrder: string; lot: number;
+    /** How quality split its count. A + B + C must be the count. */
+    gradeA?: number; gradeB?: number; gradeC?: number;
+    /** The part of grade A set aside for the global store. */
+    global?: number;
+    note?: string;
   }) {
     const lot = await this.mustFindLot(dto.operationOrder, dto.lot);
-    this.assertCanMoveTo(lot, 'With warehouse');
+    this.assertCanMoveTo(lot, 'Warehouse');
+
+    const counted = Number(lot.qualityCount) || 0;
+    if (counted < 1) {
+      throw new BadRequestException(
+        `Count ${lot.lot} first — there is nothing to hand over.`);
+    }
+
+    const a = whole(dto.gradeA ?? counted, 'Grade A');
+    const b = whole(dto.gradeB ?? 0, 'Grade B');
+    const c = whole(dto.gradeC ?? 0, 'Grade C');
+    const global = whole(dto.global ?? 0, 'Global');
+
+    /* The split has to be the count. A lot that reports more grades than
+       it counted invents pieces; one that reports fewer loses them, and
+       the loss shows up as a shortage on the job order weeks later. */
+    if (a + b + c !== counted) {
+      throw new BadRequestException(
+        `The grades add up to ${a + b + c} and ${lot.lot} counted ${counted}. `
+        + 'They have to match.');
+    }
+    if (global > a) {
+      throw new BadRequestException(
+        `Global (${global}) cannot be more than Grade A (${a}).`);
+    }
+
+    /*
+     * Is this the last of them?
+     *
+     * Cutting finished, and no other lot of this job order still short of
+     * the warehouse. Both halves matter: metres still in cutting will
+     * become lots, and a lot still with production will become pieces.
+     */
+    const all = await this.lots(lot.operationOrder);
+    const stage = await this.stage(lot.operationOrder);
+    const others = all.filter(
+      (l) => l.lot !== lot.lot && l.status !== 'Warehouse');
+    const last = !!stage?.cutEndAt && !others.length;
+
+    /*
+     * The batch first, the lot's own row second.
+     *
+     * If reporting fails nothing has been written and the lot is still
+     * counted and waiting. The other order marks it handed over and leaves
+     * the warehouse with no batch to receive — pieces on a trolley that no
+     * screen knows about.
+     */
+    const reported = await this.rolls.report(p, {
+      operationOrder: lot.operationOrder,
+      total: counted, gradeA: a, gradeB: b, gradeC: c, global,
+      note: String(dto.note ?? '').trim() || `Lot ${lot.lot}`,
+      fullyDelivered: last,
+    });
 
     const at = lot.rowNumber;
     await this.sheet.write(LOTS_TAB, `N${at}:O${at}`, [[
       sheetDate(DateTime.now().setZone(TZ)), WarehouseSheetClient.safe(who(p)),
     ]]);
-    await this.sheet.write(LOTS_TAB, `M${at}:M${at}`, [['With warehouse']]);
+    await this.sheet.write(LOTS_TAB, `M${at}:M${at}`, [['Warehouse']]);
 
     await this.audit.write({
       actorId: p.id, moduleKey: 'warehouse', action: 'warehouse.stages.qSend',
       entityType: 'warehouse_job_order', entityId: lot.operationOrder,
-      payload: { lot: lot.lot, counted: lot.qualityCount },
+      payload: {
+        lot: lot.lot, counted, a, b, c, global,
+        batch: (reported as any)?.batch, last,
+      },
     });
 
-    return { ok: true };
+    return { ok: true, batch: (reported as any)?.batch, last };
   }
 
   /* --------------------------------------------------------- helpers -- */
