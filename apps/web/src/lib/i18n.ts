@@ -46,11 +46,60 @@ export function localizedName(
 }
 
 export const AR_TEXT: TextTranslation = {
+  /* Rolls — the statuses the sheet actually writes, plus the planning
+     screen's cards. The portal used to show six invented statuses, so the
+     Arabic dictionary had entries for words nobody will see again. */
+  'In stock': 'في المخزن',
+  'Handed over': 'تم التسليم للورشة',
+  'At workshop': 'في الورشة',
+  'Workshop said': 'الورشة قالت',
+  'Difference': 'الفرق',
+  'Recorded': 'المسجّل',
+  'From the workshop': 'من الورشة',
+  'Units expected': 'الكمية المتوقعة',
+  'Where the range stands': 'وضع التشكيلة',
+  'Make now': 'يُصنَّع الآن',
+  'Plan soon': 'يُخطَّط قريبًا',
+  'Stock cover': 'تغطية المخزون',
+  'Expected sales': 'المبيعات المتوقعة',
+  'Sellable stock': 'المخزون القابل للبيع',
+  'Coming from the workshop': 'قادم من الورشة',
+  'Rolls to plan': 'ألفات للتخطيط',
+  'Rolls to hold': 'ألفات محجوزة',
+  'Rolls to order': 'ألفات للشراء',
+  'Fabric to use': 'القماش المطلوب',
+  'covered': 'مغطّى',
+  'Refresh sales': 'تحديث المبيعات',
+  'Open / Print': 'فتح / طباعة',
+  'Last 30 days': 'آخر ٣٠ يوم',
+  'Last 60 days': 'آخر ٦٠ يوم',
+  'Last 90 days': 'آخر ٩٠ يوم',
+  'Last 6 months': 'آخر ٦ شهور',
+  'Add roll to list': 'إضافة الألفة للقائمة',
+  'Code': 'الكود',
+    'All activity': 'كل النشاط',
+  'Plan changes': 'تغييرات الخطة',
+  'Save plan': 'حفظ الخطة',
+  'Discard changes': 'تجاهل التغييرات',
+  'Count it in': 'سجّل الاستلام',
+  'Receive and book': 'استلام وتسجيل',
+  'Which item': 'أي صنف',
+  'Complete & reconcile': 'إنهاء ومطابقة',
+  'Review & close': 'مراجعة وإقفال',
+  'Close rolls (workshop)': 'إقفال الألفات (الورشة)',
+  'Action': 'الإجراء',
+  'Reference': 'المرجع',
+  'Detail': 'التفاصيل',
+  'Before': 'قبل',
+  'After': 'بعد',
+  'Change': 'التغيير',
+  'A day in the workshop': 'يوم في الورشة',
+  'Each open job order': 'كل أمر شغل مفتوح',
+  'Good items': 'القطع السليمة',
+  'Received B': 'المستلم B',
+  'Location C': 'الموقع C',
   'Conversation': 'المحادثة',
   'Open template': 'فتح النموذج',
-  'Make Conversation': 'إنشاء محادثة',
-  'Close Conversation': 'إغلاق المحادثة',
-  'Open Template': 'فتح النموذج',
   'Report a problem': 'الإبلاغ عن مشكلة',
   'Complete — all correct': 'مكتمل — كله سليم',
   'Which patches': 'أي باتشات',
@@ -820,7 +869,7 @@ export const AR_TEXT: TextTranslation = {
   'Patch number or person': 'رقم الدفعة أو الشخص',
   'Something wrong? Write it here — comments can never be deleted':
     'هل توجد مشكلة؟ اكتبها هنا — لا يمكن حذف التعليقات',
-  'Close conversation': 'إغلاق المحادثة',
+  'Hide the conversation': 'إخفاء المحادثة',
   'Notes on this patch.': 'ملاحظات على هذه الدفعة.',
   'Close the order': 'إغلاق الأمر',
   'That could not be closed.': 'تعذر إغلاق الأمر.',
@@ -870,6 +919,7 @@ export const AR_TEXT: TextTranslation = {
   'Completed': 'مكتمل',
   'Canceled': 'ملغي',
   'Confirmed': 'مؤكد',
+  
 };
 
 export function translateText(text: string, locale: 'en' | 'ar'): string {
@@ -944,14 +994,7 @@ function translateDom(root: ParentNode, locale: 'en' | 'ar') {
   let node: Node | null;
   while ((node = walker.nextNode())) nodes.push(node as Text);
   for (const textNode of nodes) {
-    const previous = ORIGINAL_TEXT.get(textNode);
-    if (previous === undefined) {
-      ORIGINAL_TEXT.set(textNode, textNode.data);
-    } else {
-      const expected = locale === 'ar' ? translateText(previous, 'ar') : previous;
-      /* React may reuse a text node for a new label; keep its new source text. */
-      if (textNode.data !== expected) ORIGINAL_TEXT.set(textNode, textNode.data);
-    }
+    if (!ORIGINAL_TEXT.has(textNode)) ORIGINAL_TEXT.set(textNode, textNode.data);
     const original = ORIGINAL_TEXT.get(textNode) ?? textNode.data;
     const value = locale === 'ar' ? translateText(original, 'ar') : original;
     if (value !== textNode.data) textNode.data = value;

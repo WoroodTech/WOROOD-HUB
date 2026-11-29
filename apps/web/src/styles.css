@@ -4513,3 +4513,80 @@ button, input, select, textarea { font: inherit; color: inherit; }
   }
   .docpaper { padding: 0; }
 }
+/* =========================================================================
+   wh-fix-44 — APPEND THESE LINES TO THE END OF apps/web/src/styles.css
+   Nothing else in the file changes. Do not paste a whole styles.css.
+   ========================================================================= */
+
+/* ============================================ planning headline ========== */
+
+/*
+ * The figure the Planning screen leads with, and the ring beside it.
+ *
+ * The screen is opened to answer "is anything short", and a grid of
+ * numbers answers that only to somebody who already knows which of them
+ * matters. The count says it outright; the ring says how much of the
+ * range is covered.
+ */
+.planhead {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 20px; flex-wrap: wrap;
+}
+.planhead__n {
+  margin: 0; font-size: 44px; line-height: 1.05; font-weight: 700;
+  color: var(--accent); font-variant-numeric: tabular-nums;
+}
+.planhead__say { margin: 4px 0 0; font-size: 15px; }
+
+/* One arc of plain SVG, so it prints. A chart library would not. */
+.dial { position: relative; inline-size: 116px; block-size: 116px; flex: 0 0 auto; }
+.dial__svg { inline-size: 100%; block-size: 100%; }
+.dial__track { fill: none; stroke: var(--surface-3); stroke-width: 9; }
+.dial__fill {
+  fill: none; stroke: var(--accent); stroke-width: 9; stroke-linecap: round;
+}
+.dial__mid {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+}
+.dial__pct { font-size: 21px; font-variant-numeric: tabular-nums; }
+.dial__label { font-size: 11.5px; color: var(--muted); }
+
+/* A card's third line: the figure's units, or where it came from. */
+.kpi__hint { margin: 2px 0 0; font-size: 12px; }
+
+/* ============================================ workshop day cost ========= */
+
+/*
+ * A banner rather than a card, because it is context for everything below
+ * it rather than a thing in its own right. Admin only — the component
+ * renders nothing for anybody else.
+ */
+.daycost {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 20px; flex-wrap: wrap;
+  padding: 14px 18px; margin-block-end: 16px;
+  border: 1px solid var(--line-strong); border-radius: 12px;
+  background: var(--surface-2);
+}
+.daycost__label {
+  margin: 0; font-size: 12px; text-transform: uppercase;
+  letter-spacing: .04em; color: var(--muted);
+}
+.daycost__n {
+  margin: 2px 0 0; font-size: 26px; font-weight: 700;
+  color: var(--accent); font-variant-numeric: tabular-nums;
+}
+.daycost__warn { flex: 1 0 100%; margin-block-end: 0; }
+
+/* ============================================ quality grade split ======== */
+
+/*
+ * The three grades, where quality sorts them.
+ *
+ * Grade A is shown rather than typed: it is whatever the count has left
+ * after B and C, so the arithmetic is never the counter's job.
+ */
+.gradesplit { display: flex; flex-direction: column; gap: 8px; }
+.gradesplit .formrow { margin-block-end: 0; }
+.gradesplit .btn { align-self: flex-start; }

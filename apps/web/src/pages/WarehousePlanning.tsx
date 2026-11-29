@@ -16,6 +16,8 @@ import { useAuth } from '../lib/auth';
 import { Card } from '../components/Card';
 import { Icon } from '../components/Icon';
 import { ErrorState, EmptyState, LoadingState } from '../components/States';
+import { ExportCsv } from '../components/ExportCsv';
+import { Paged } from '../components/Paged';
 
 interface CostReport {
   month: string;
@@ -30,6 +32,8 @@ interface CostReport {
 
 interface DemandPlan {
   weeks: number;
+  safetyDays: number;
+  boostPct: number;
   allowance: { shortagePct: number; checkPct: number; wastePct: number; total: number };
   unitsPerMeter: number;
   rows: {
@@ -37,6 +41,54 @@ interface DemandPlan {
     weeksOfCover: number | null; make: number; metres: number;
   }[];
   totals: { pieces: number; metres: number };
+  headline: { makeNow: number; itemsSelling: number; coveredPct: number };
+  cards: {
+    makeNow: { items: number; pieces: number };
+    planSoon: { items: number; pieces: number };
+    stockCover: number | null;
+    rollsToPlan: { rolls: number; metres: number };
+    rollsToHold: { rolls: number; metres: number };
+    rollsToOrder: { metres: number; rolls: number };
+    expectedNext30: number;
+    sellableStock: number;
+    comingFromWorkshop: { pieces: number; jobOrders: number };
+    fabricToUse: { needed: number; available: number };
+  };
+}
+
+/** How many weeks of sales the plan is read off. */
+const WINDOWS = [
+  [4, 'Last 30 days'],
+  [9, 'Last 60 days'],
+  [13, 'Last 90 days'],
+  [26, 'Last 6 months'],
+] as const;
+
+/**
+ * A percentage as a ring.
+ *
+ * One number people glance at and act on, where a bare "73%" in a row of
+ * tiles reads as just another figure. Plain SVG rather than a chart
+ * library: it is one arc, and it has to print.
+ */
+function Dial({ pct, label }: { pct: number; label: string }) {
+  const safe = Math.max(0, Math.min(100, pct));
+  const r = 42;
+  const c = 2 * Math.PI * r;
+  return (
+    <div className="dial">
+      <svg viewBox="0 0 100 100" className="dial__svg" aria-hidden="true">
+        <circle cx="50" cy="50" r={r} className="dial__track" />
+        <circle cx="50" cy="50" r={r} className="dial__fill"
+                strokeDasharray={`${(safe / 100) * c} ${c}`}
+                transform="rotate(-90 50 50)" />
+      </svg>
+      <div className="dial__mid">
+        <strong className="dial__pct">{Math.round(safe)}%</strong>
+        <span className="dial__label">{label}</span>
+      </div>
+    </div>
+  );
 }
 
 const money = (n: number) =>
@@ -60,11 +112,16 @@ export function WarehousePlanning({ embedded = false }: { embedded?: boolean } =
    */
   const [safetyDays, setSafetyDays] = useState(30);
   const [boostPct, setBoostPct] = useState(0);
+  /* Which stretch of sales the pace is read off. Thirteen weeks by
+     default — long enough to smooth a quiet fortnight, short enough that
+     last season does not decide this one. */
+  const [salesWeeks, setSalesWeeks] = useState<number>(13);
 
   const demand = useQuery({
-    queryKey: ['wh', 'demand', safetyDays, boostPct],
+    queryKey: ['wh', 'demand', safetyDays, boostPct, salesWeeks],
     queryFn: () => api<DemandPlan>(
-      `/warehouse/demand?safetyDays=${safetyDays}&boostPct=${boostPct}`),
+      `/warehouse/demand?weeks=${salesWeeks}`
+      + `&safetyDays=${safetyDays}&boostPct=${boostPct}`),
     enabled: tab === 'demand',
     staleTime: 5 * 60_000,
   });
@@ -115,6 +172,26 @@ export function WarehousePlanning({ embedded = false }: { embedded?: boolean } =
           settings page they would be set once and forgotten, and the
           season changes four times a year. */}
       {tab === 'demand' ? (
+        <div className="tabs no-print" role="tablist">
+          {WINDOWS.map(([w, label]) => (
+            <button key={w} type="button" role="tab"
+                    aria-selected={salesWeeks === w}
+                    className={`tabs__tab${salesWeeks === w ? ' is-active' : ''}`}
+                    onClick={() => setSalesWeeks(w)}>{label}</button>
+          ))}
+          <button type="button" className="btn btn--primary btn--sm"
+                  disabled={demand.isFetching}
+                  onClick={() => void demand.refetch()}>
+            {demand.isFetching ? 'Reading…' : 'Refresh sales'}
+          </button>
+          <button type="button" className="btn btn--primary btn--sm"
+                  onClick={() => window.print()}>
+            Print / PDF
+          </button>
+        </div>
+      ) : null}
+
+      {tab === 'demand' ? (
         <div className="formrow no-print">
           <label className="field">
             <span className="field__label">
@@ -149,23 +226,97 @@ export function WarehousePlanning({ embedded = false }: { embedded?: boolean } =
           <ErrorState error={demand.error} onRetry={() => void demand.refetch()} />
         ) : (
           <>
+            {/*
+              * The headline first, then the numbers behind it.
+              *
+              * This screen is opened to answer "is anything short", and a
+              * row of figures answers that only to somebody who already
+              * knows which of them matters. The count and the dial say it
+              * outright; everything under them is the working.
+              */}
+            <Card title="Where the range stands">
+              <div className="planhead">
+                <div>
+                  <p className="planhead__n">
+                    {demand.data!.headline.makeNow}
+                  </p>
+                  <p className="planhead__say">
+                    item{demand.data!.headline.makeNow === 1 ? '' : 's'} to make
+                    now — short before a run could land
+                  </p>
+                  <p className="muted">
+                    of {demand.data!.headline.itemsSelling} selling over the
+                    last {demand.data!.weeks} weeks
+                  </p>
+                </div>
+                <Dial pct={demand.data!.headline.coveredPct} label="covered" />
+              </div>
+            </Card>
+
             <div className="grid">
               {([
-                ['Pieces to make', demand.data!.totals.pieces.toLocaleString()],
-                ['Fabric needed', `${money(demand.data!.totals.metres)} m`],
-                ['Allowance', `${demand.data!.allowance.total}%`],
-              ] as const).map(([label, value]) => (
-                <div className="grid__cell" key={label} style={{ '--span': 4 } as any}>
+                ['Make now',
+                 demand.data!.cards.makeNow.items.toLocaleString(),
+                 `${demand.data!.cards.makeNow.pieces.toLocaleString()} pieces`],
+                ['Plan soon',
+                 demand.data!.cards.planSoon.items.toLocaleString(),
+                 `${demand.data!.cards.planSoon.pieces.toLocaleString()} pieces`],
+                ['Stock cover',
+                 demand.data!.cards.stockCover === null ? '—'
+                   : `${demand.data!.cards.stockCover}w`,
+                 'at today\u2019s pace'],
+                ['Expected sales',
+                 demand.data!.cards.expectedNext30.toLocaleString(),
+                 'next 30 days'],
+                ['Sellable stock',
+                 demand.data!.cards.sellableStock.toLocaleString(),
+                 'WH-02 Local + Global'],
+                ['Coming from the workshop',
+                 demand.data!.cards.comingFromWorkshop.pieces.toLocaleString(),
+                 `${demand.data!.cards.comingFromWorkshop.jobOrders} job order`
+                 + `${demand.data!.cards.comingFromWorkshop.jobOrders === 1 ? '' : 's'} open`],
+                ['Rolls to plan',
+                 demand.data!.cards.rollsToPlan.rolls.toLocaleString(),
+                 `${money(demand.data!.cards.rollsToPlan.metres)} m in stock`],
+                ['Rolls to hold',
+                 demand.data!.cards.rollsToHold.rolls.toLocaleString(),
+                 `${money(demand.data!.cards.rollsToHold.metres)} m planned`],
+                ['Rolls to order',
+                 demand.data!.cards.rollsToOrder.rolls.toLocaleString(),
+                 `${money(demand.data!.cards.rollsToOrder.metres)} m short`],
+                ['Fabric to use',
+                 `${money(demand.data!.cards.fabricToUse.needed)} m`,
+                 `${money(demand.data!.cards.fabricToUse.available)} m available`],
+                ['Pieces to make',
+                 demand.data!.totals.pieces.toLocaleString(),
+                 `${demand.data!.allowance.total}% allowance included`],
+              ] as const).map(([label, value, hint]) => (
+                <div className="grid__cell" key={label} style={{ '--span': 3 } as any}>
                   <div className="tile"><div className="kpi">
                     <div className="kpi__top"><p className="kpi__label">{label}</p></div>
                     <p className="kpi__value">{value}</p>
+                    <p className="kpi__hint muted">{hint}</p>
                   </div></div>
                 </div>
               ))}
             </div>
 
             <Card title="What to make"
-                  subtitle={`From ${demand.data!.weeks} weeks of sales, to reach eight weeks of cover.`}>
+                  subtitle={`From ${demand.data!.weeks} weeks of sales, `
+                    + `holding ${demand.data!.safetyDays} days of safety stock`
+                    + `${demand.data!.boostPct ? ` and a ${demand.data!.boostPct}% season boost` : ''}.`}
+                  actions={
+                    <ExportCsv name="what-to-make" rows={demand.data!.rows} columns={[
+                      { header: 'Item', value: (r) => r.item },
+                      { header: 'Sold', value: (r) => r.sold },
+                      { header: 'A week', value: (r) => r.perWeek },
+                      { header: 'On hand', value: (r) => r.onHand },
+                      { header: 'Weeks of cover',
+                        value: (r) => (r.weeksOfCover ?? '') },
+                      { header: 'Make', value: (r) => r.make },
+                      { header: 'Metres', value: (r) => r.metres },
+                    ]} />
+                  }>
               <p className="muted qcsummary">
                 {/* The allowances are why this is not simply sales minus
                     stock, and saying so stops somebody "correcting" it. */}
@@ -180,6 +331,8 @@ export function WarehousePlanning({ embedded = false }: { embedded?: boolean } =
                 <EmptyState title="Nothing to make"
                             hint="Everything that sold has enough cover." />
               ) : (
+                <Paged rows={demand.data!.rows} perPage={25}
+                       render={(page: DemandPlan['rows']) => (
                 <div className="tablewrap">
                   <table className="table">
                     <thead>
@@ -194,7 +347,7 @@ export function WarehousePlanning({ embedded = false }: { embedded?: boolean } =
                       </tr>
                     </thead>
                     <tbody>
-                      {demand.data!.rows.map((r) => (
+                      {page.map((r) => (
                         <tr key={r.item}>
                           <td>{r.item}</td>
                           <td className="is-end mono">{r.sold}</td>
@@ -213,6 +366,7 @@ export function WarehousePlanning({ embedded = false }: { embedded?: boolean } =
                     </tbody>
                   </table>
                 </div>
+                )} />
               )}
             </Card>
           </>

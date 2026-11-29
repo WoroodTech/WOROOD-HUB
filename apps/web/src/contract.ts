@@ -1342,6 +1342,18 @@ export interface WarehouseRoll {
   note: string;
 }
 
+/**
+ * A fabric the catalogue knows — `Rolls Summury`, code and name.
+ *
+ * What a receiving line may name. Separate from the register, which is the
+ * rolls we actually have: a roll arriving for the first time is in the
+ * catalogue and not yet in the register.
+ */
+export interface WarehouseRollCatalogue {
+  code: string;
+  name: string;
+}
+
 export interface WarehouseJobOrder {
   rowNumber: number;
   operationOrder: string;
@@ -1352,6 +1364,14 @@ export interface WarehouseJobOrder {
   expectedUnits: number;
   gradeA: number;
   gradeB: number;
+  /* Received grade C. It had no column in the sheet map, so every C piece
+     counted as fabric that never came back. */
+  gradeC: number;
+  /* What the workshop reported, before the warehouse counted it. */
+  workshopTotal: number;
+  workshopA: number;
+  workshopB: number;
+  workshopC: number;
   fabricationWaste: number;
   materialWaste: number;
   dryClean: number;
@@ -1361,6 +1381,8 @@ export interface WarehouseJobOrder {
   status: string;
   note: string;
   rollIds: string;
+  /** The reconciliation verdict the sheet writes when the order closes. */
+  flag: string;
 }
 
 /**
@@ -1381,6 +1403,8 @@ export interface WarehouseBatch {
     a: number; b: number; c: number; global: number; note: string;
   };
   status: string;
+  /** Set by the warehouse when its count differs from the workshop's. */
+  flag?: string;
   fullyDelivered: boolean;
 }
 

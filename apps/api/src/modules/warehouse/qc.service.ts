@@ -27,7 +27,8 @@ import { AuditService } from '../../core/core.module';
 import { WarehouseSheetClient } from './sheets/warehouse-sheet.client';
 import { WarehouseReaderService } from './sheets/warehouse-reader.service';
 import { WarehouseQueueService } from './sheets/warehouse-queue.service';
-import { QC, QC_TAB, TX, WAREHOUSE_LOCATIONS } from './sheets/tabs';
+import { WarehouseTransactionsService } from './transactions.service';
+import { AUDIT, AUDIT_TAB, QC, QC_TAB, TX, WAREHOUSE_LOCATIONS } from './sheets/tabs';
 import { sheetDate } from './sheets/parse-date';
 
 const TZ = 'Africa/Cairo';
@@ -61,6 +62,9 @@ export class WarehouseQcService {
     private readonly reader: WarehouseReaderService,
     private readonly queue: WarehouseQueueService,
     private readonly audit: AuditService,
+    /* Finding missing pieces puts them back into stock, and stock is
+       posted in one place. */
+    private readonly txs: WarehouseTransactionsService,
   ) {}
 
   /* ---------------------------------------------------------- reads -- */
@@ -557,6 +561,187 @@ export class WarehouseQcService {
     });
 
     return { ok: true };
+  }
+
+  /**
+   * Pieces that were missing have turned up — `qcFound_`.
+   *
+   * When a receipt comes back short the shortage is written against it, and
+   * until now that was the end of it: the portal could record pieces
+   * missing and had nothing at all for them being found. The only way to
+   * put a shortage right was to edit the sheet by hand, which is the exact
+   * thing this module exists to stop.
+   *
+   * The shortage is cancelled with an `Over` row into WH-05 / Worood
+   * Quality rather than by deleting it, so the history still reads: the
+   * pieces were missing, then they were found. A shortage that is edited
+   * away leaves a receipt that was never short, and nobody can tell
+   * afterwards whether the count was wrong or the pieces moved.
+   *
+   * At most the number recorded missing, per item. Without that ceiling a
+   * "found" is a way to invent stock.
+   */
+  async markFound(p: Principal, dto: {
+    serial: string; item: string; quantity: number; comment?: string;
+  }) {
+    const b = await this.mustFind(dto.serial);
+    const item = String(dto.item ?? '').trim();
+    const qty = whole(dto.quantity, 'The quantity');
+    if (qty < 1) throw new BadRequestException('Write the quantity that was found.');
+
+    const line = b.lines.find((l) => l.item.toLowerCase() === item.toLowerCase());
+    if (!line) throw new NotFoundException(`"${item}" is not in this batch.`);
+
+    /* What is still recorded missing for this item: everything written
+       short, less anything already found back. */
+    const shortages = (b.state.shortages ?? [])
+      .filter((s: any) => String(s.item).toLowerCase() === item.toLowerCase());
+    const found = (b.state.found ?? [])
+      .filter((f: any) => String(f.item).toLowerCase() === item.toLowerCase());
+
+    const missing = shortages.reduce((n: number, s: any) => n + (Number(s.quantity) || 0), 0)
+      - found.reduce((n: number, f: any) => n + (Number(f.quantity) || 0), 0);
+
+    if (missing <= 0) {
+      throw new BadRequestException(
+        `Nothing is recorded missing for "${item}" on this receipt.`);
+    }
+    if (qty > missing) {
+      throw new BadRequestException(
+        `You can add at most ${missing} x ${item}: that is what was `
+        + 'recorded missing.');
+    }
+
+    /*
+     * The stock movement, before the batch row.
+     *
+     * If the posting fails nothing has been written and the shortage still
+     * stands. The other order marks the pieces found and leaves them out of
+     * stock, which is the state nobody can see from any screen.
+     */
+    await this.txs.post(p, {
+      type: 'OVER',
+      warehouse: 'WH-05',
+      /* Back where it was counted — Worood Quality or Workshop Quality,
+         whichever cycle this serial is. */
+      location: locationOf(b.serial),
+      patch: b.serial.slice(0, 20),
+      notes: `${b.serial}: ${qty} x ${item} found`
+        + (dto.comment ? ` — ${dto.comment}` : ''),
+      lines: [{ item, quantity: qty }],
+      /* Derived from the receipt and the item, so a retry adds the pieces
+         once however many times the button is pressed. */
+      opId: `qcfound:${b.serial}:${item}:${qty}`.replace(/[^0-9a-zA-Z:.-]/g, '-'),
+    }, true);
+
+    /* The shortage shrinks on the line, so the receipt's own arithmetic
+       stops counting these as unaccounted for. */
+    const lines = b.lines.map((l) =>
+      (l.item.toLowerCase() === item.toLowerCase()
+        ? { ...l, short: Math.max(0, l.short - qty), done: l.done + qty }
+        : l));
+
+    const state = {
+      ...b.state,
+      found: [...(b.state.found ?? []), {
+        item, quantity: qty,
+        comment: String(dto.comment ?? '').trim(),
+        at: sheetDate(DateTime.now().setZone(TZ)), by: who(p),
+      }],
+    };
+
+    await this.save(b.rowNumber, lines, state);
+    await this.audit.write({
+      actorId: p.id, moduleKey: 'warehouse', action: 'warehouse.qc.found',
+      entityType: 'warehouse_qc_batch', entityId: b.serial,
+      payload: { item, quantity: qty, stillMissing: missing - qty },
+    });
+
+    return { ok: true, stillMissing: missing - qty };
+  }
+
+  /**
+   * Open the batch of a transfer that never got one — `qcBackfill_`.
+   *
+   * A transfer into WH-05 opens a Q.C batch automatically. If the tab did
+   * not exist yet, or the save failed halfway, the transfer is in the
+   * ledger and the batch is not — and Quality has a pile of stock with no
+   * template to work it through. This rebuilds the batch from the audit
+   * log, which is where the lines were recorded at the time.
+   *
+   * Admin only, and it refuses a serial that already has a live batch:
+   * two batches for one transfer would let the same pieces be handed back
+   * twice.
+   */
+  async backfill(p: Principal, serialNo: string) {
+    const serial = String(serialNo ?? '').trim().toUpperCase();
+    if (!/^(Q\.C|W\.Q)\s*\d+$/.test(serial)) {
+      throw new BadRequestException(
+        'Write the number, e.g. Q.C 001 or W.Q 001.');
+    }
+
+    const rows = await this.readTab();
+    for (let i = 1; i < rows.length; i++) {
+      const r = rows[i] ?? [];
+      if (String(r[QC.serial] ?? '').trim().toUpperCase() === serial
+          && String(r[QC.status] ?? '').trim() !== 'Cancelled') {
+        throw new BadRequestException(`${serial} already has a batch.`);
+      }
+    }
+
+    /*
+     * The newest transfer carrying this serial, skipping deleted ones.
+     *
+     * Newest rather than first: a serial can have been saved, deleted and
+     * saved again, and the live one is the last.
+     */
+    const log = await this.sheet.read(AUDIT_TAB).catch(() => [] as any[][]);
+    let hit: any[] | null = null;
+    for (let i = log.length - 1; i >= 1; i--) {
+      const r = log[i] ?? [];
+      if (String(r[AUDIT.reference] ?? '').trim().toUpperCase() !== serial) continue;
+      if (String(r[AUDIT.type] ?? '').trim().toUpperCase() !== 'TRANSFER') continue;
+      if (String(r[AUDIT.note] ?? '').toLowerCase().startsWith('deleted')) continue;
+      hit = r;
+      break;
+    }
+
+    if (!hit) {
+      throw new NotFoundException(
+        `No saved transfer with ${serial} was found in the log.`);
+    }
+
+    /* "Moon Dust Scarf x12; Sira Scarf x4" — the shape the log writes. */
+    const lines: any[] = [];
+    for (const part of String(hit[AUDIT.items] ?? '').split('; ')) {
+      const m = /^(.*) x(\d+)$/.exec(part.trim());
+      if (!m) continue;
+      lines.push({ item: m[1].trim(), sent: Number(m[2]), got: null, done: 0 });
+    }
+    if (!lines.length) {
+      throw new BadRequestException('That log entry has no items on it.');
+    }
+
+    const row = new Array(QC.updated + 1).fill('');
+    row[QC.serial] = WarehouseSheetClient.safe(serial);
+    row[QC.created] = hit[AUDIT.at] ?? sheetDate(DateTime.now().setZone(TZ));
+    row[QC.createdBy] = WarehouseSheetClient.safe(String(hit[AUDIT.by] ?? ''));
+    row[QC.txId] = WarehouseSheetClient.safe(String(hit[AUDIT.txId] ?? ''));
+    /* New: Quality has not counted it yet, which is exactly where a batch
+       opened by the transfer itself would have started. */
+    row[QC.status] = 'New';
+    row[QC.lines] = JSON.stringify(lines);
+    row[QC.state] = '{}';
+    row[QC.updated] = sheetDate(DateTime.now().setZone(TZ));
+
+    await this.sheet.append(QC_TAB, row);
+    await this.audit.write({
+      actorId: p.id, moduleKey: 'warehouse', action: 'warehouse.qc.backfill',
+      entityType: 'warehouse_qc_batch', entityId: serial,
+      payload: { items: lines.length, fromTx: String(hit[AUDIT.txId] ?? '') },
+    });
+
+    return { ok: true, serial, items: lines.length };
   }
 
   /* -------------------------------------------------------- helpers -- */

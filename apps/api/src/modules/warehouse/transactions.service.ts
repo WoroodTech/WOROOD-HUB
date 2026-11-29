@@ -49,6 +49,21 @@ export interface PostInput {
   globalOrder?: string;
   patch?: string;
 
+    /**
+   * Book this Receiving somewhere other than the supplier warehouse.
+   *
+   * Only the workshop receipt uses it: `rlPostStock_` books pieces coming
+   * back from the workshop into WH-03 as a staging step, then transfers
+   * them out by grade. Booking them into WH-01 instead would make a
+   * workshop receipt indistinguishable from fabric arriving on a lorry, and
+   * the transfers that follow would find nothing to move.
+   *
+   * It also keeps the caller's own patch rather than taking a supplier
+   * serial, because the patch is the job order number and that is what
+   * makes the movement traceable back to the signed paper.
+   */
+  intoWarehouse?: string;
+
   /** For `Shortage & Over`, which way it goes. */
   direction?: 'in' | 'out';
 
@@ -132,13 +147,20 @@ export class WarehouseTransactionsService {
      *
      * Both overwrite whatever the screen sent.
      */
-    if (dto.type === 'RECEIVING') {
-      dto = {
-        ...dto,
-        warehouse: RECEIVING_WAREHOUSE,
-        location: '',
-        patch: await this.reader.nextReceivingSerial(),
-      };
+        if (dto.type === 'RECEIVING') {
+      /*
+       * A workshop receipt names its own warehouse and carries its own
+       * reference. Everything else is a supplier delivery and keeps the
+       * rule below.
+       */
+      dto = dto.intoWarehouse
+        ? { ...dto, warehouse: dto.intoWarehouse, location: '' }
+        : {
+            ...dto,
+            warehouse: RECEIVING_WAREHOUSE,
+            location: '',
+            patch: await this.reader.nextReceivingSerial(),
+          };
     }
 
     const lines = this.cleanLines(dto.lines);

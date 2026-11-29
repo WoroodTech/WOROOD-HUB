@@ -504,6 +504,23 @@ export class WarehouseController {
     return this.returns.comments(decodeURIComponent(patch));
   }
 
+  /**
+   * Register a patch sheet as sent.
+   *
+   * This is what creates the Patch Log row, and nothing was calling it — so
+   * a patch printed from the portal was invisible to Quality and
+   * Operations, and could not be completed either, because completing
+   * refuses anything that is not `Sent`.
+   */
+  @Post('patches/sent')
+  @Permissions(WAREHOUSE_PERMISSIONS.TX_WRITE)
+  patchSent(
+    @CurrentUser() p: Principal,
+    @Body() dto: { patch: string; how?: 'save' | 'print'; orders?: number; units?: number },
+  ) {
+    return this.returns.recordPatchSent(p, dto);
+  }
+
   @Post('patches/comment')
   @Permissions(WAREHOUSE_PERMISSIONS.TX_WRITE)
   patchComment(@CurrentUser() p: Principal,
@@ -603,6 +620,34 @@ export class WarehouseController {
     return this.qc.acknowledge(p, dto.serial, dto.note);
   }
 
+  /**
+   * Pieces that were missing have turned up.
+   *
+   * The pair of `qc/short`. Recording a shortage without being able to
+   * record it resolved left the sheet as the only place to put it right.
+   */
+  @Post('qc/found')
+  @Permissions(WAREHOUSE_PERMISSIONS.QC_HANDLE)
+  qcFound(@CurrentUser() p: Principal, @Body() dto: any) {
+    return this.qc.markFound(p, dto);
+  }
+
+  /**
+   * Rebuild a Q.C batch from the audit log.
+   *
+   * Admin only. A transfer into WH-05 normally opens its own batch; this is
+   * for the one that did not, which leaves Quality holding stock with no
+   * template to work it through.
+   */
+  @Post('qc/backfill')
+  @Permissions(WAREHOUSE_PERMISSIONS.QC_HANDLE)
+  qcBackfill(@CurrentUser() p: Principal, @Body() dto: { serial: string }) {
+    if (!can(p, 'admin.full')) {
+      throw new ForbiddenException('Rebuilding a batch is for the admin.');
+    }
+    return this.qc.backfill(p, dto?.serial);
+  }
+
   @Post('qc/short')
   @Permissions(WAREHOUSE_PERMISSIONS.QC_HANDLE)
   qcShort(@CurrentUser() p: Principal, @Body() dto: any) {
@@ -696,6 +741,43 @@ export class WarehouseController {
     return this.rolls.jobOrders({ status });
   }
 
+  /**
+   * The roll catalogue — what a receiving line may name.
+   *
+   * Its own route rather than the register, because they answer different
+   * questions: the register is the rolls we have, the catalogue is the
+   * fabrics that exist. Receiving needs the second.
+   */
+  @Get('rolls/catalogue')
+  @Permissions(WAREHOUSE_PERMISSIONS.ROLLS_VIEW)
+  rollCatalogue() {
+    return this.rolls.catalogue();
+  }
+
+  /**
+   * Batches across every job order.
+   *
+   * The job order goes in the query string and not the path. A serial like
+   * `J.O 001` carries a dot and a space, and a receiving paper's serial
+   * carries a slash (`WSO391/1`) — percent-encoded, a slash in a path
+   * segment is rejected before it ever reaches a controller, which is where
+   * the 401 on Open / Print came from. A query value has no such problem.
+   */
+  @Get('rolls/batches')
+  @Permissions(WAREHOUSE_PERMISSIONS.ROLLS_VIEW)
+  allBatches(
+    @Query('job') job?: string,
+    @Query('status') status?: string,
+    @Query('limit') limit?: string,
+  ) {
+    if (job?.trim()) return this.rolls.batches(job.trim());
+    return this.rolls.allBatches({
+      status: status?.trim() || undefined,
+      limit: Number(limit) > 0 ? Number(limit) : undefined,
+    });
+  }
+
+  /* The old path form, kept so nothing already deployed breaks. */
   @Get('rolls/jobs/:oo/batches')
   @Permissions(WAREHOUSE_PERMISSIONS.ROLLS_VIEW)
   batches(@Param('oo') oo: string) {
@@ -742,16 +824,142 @@ export class WarehouseController {
   @Post('rolls/report')
   @Permissions(WAREHOUSE_PERMISSIONS.ROLLS_REPORT)
   reportProduction(@CurrentUser() p: Principal, @Body() dto: any) {
-    return this.rolls.report(p, dto);
+    /* Only a manager may rewrite a patch already reported; anyone with the
+       permission may add a new one. */
+    return this.rolls.report(
+      p, dto, can(p, WAREHOUSE_PERMISSIONS.TX_MANAGE));
+  }
+
+  /**
+   * Register a paper as printed, and get its serial.
+   *
+   * Every document has one fixed serial and a count of reprints. A signed
+   * paper existing in four copies is a problem; knowing there are four is
+   * the difference between a reprint and a forgery.
+   */
+  @Post('rolls/document/print')
+  @Permissions(WAREHOUSE_PERMISSIONS.ROLLS_VIEW)
+  printRollDocument(@CurrentUser() p: Principal, @Body() dto: any) {
+    return this.rolls.documentPrint(p, dto);
   }
 
   @Post('rolls/receive-batch')
   @Permissions(WAREHOUSE_PERMISSIONS.ROLLS_RECEIVE)
   receiveBatch(@CurrentUser() p: Principal, @Body() dto: any) {
-    return this.rolls.receiveBatch(p, dto);
+    /* A manager may approve an over-delivery; nobody else may. The flag is
+       read from the caller rather than taken from the body, which is the
+       whole point of it being a manager's call. */
+    return this.rolls.receiveBatch(
+      p, dto, can(p, WAREHOUSE_PERMISSIONS.TX_MANAGE));
   }
 
   /** Closing is a manager's call: it is the step that cannot be undone. */
+  /**
+   * The warehouse completes a job order and it is reconciled.
+   *
+   * Separate from closing it, because they are two decisions: the warehouse
+   * says everything is in, and a manager later says the numbers are
+   * acceptable. Collapsed into one, nobody ever reviews a shortage.
+   */
+  /**
+   * Save the whole plan at once.
+   *
+   * One call rather than one per row: reordering is a statement about the
+   * list, and sending it a row at a time means two writes that can
+   * half-succeed and leave both rolls at the same priority.
+   */
+  @Post('rolls/plan/save')
+  @Permissions(WAREHOUSE_PERMISSIONS.ROLLS_PLAN)
+  savePlan(@CurrentUser() p: Principal, @Body() dto: any) {
+    return this.rolls.savePlan(p, dto);
+  }
+
+  /** What the plan has recorded about itself — History's other toggle. */
+  @Get('rolls/plan/log')
+  @Permissions(WAREHOUSE_PERMISSIONS.ROLLS_VIEW)
+  planLog(@Query('limit') limit?: string) {
+    return this.rolls.planLog(Number(limit) > 0 ? Number(limit) : undefined);
+  }
+
+  /** The rolls log — every action, newest first. */
+  @Get('rolls/events')
+  @Permissions(WAREHOUSE_PERMISSIONS.ROLLS_VIEW)
+  rollEvents(@Query('q') q?: string, @Query('limit') limit?: string) {
+    return this.rolls.events(q, Number(limit) > 0 ? Number(limit) : undefined);
+  }
+
+  /**
+   * Rebuild the two tabs people read instead of opening the portal.
+   *
+   * Normally done after a write. Exposed as well so a sheet that drifted —
+   * because something was edited by hand, or by the Apps Script — can be put
+   * right without waiting for the next roll to move.
+   */
+  @Post('rolls/reading-tabs/rebuild')
+  @Permissions(WAREHOUSE_PERMISSIONS.TX_WRITE)
+  rebuildReadingTabs() {
+    return this.rolls.refreshReadingTabs();
+  }
+
+  /** Expected against delivered, per job order — the counter's cross-check. */
+  @Get('rolls/expected')
+  @Permissions(WAREHOUSE_PERMISSIONS.ROLLS_VIEW)
+  expectedByJob(@Query('jobs') jobs?: string) {
+    return this.rolls.expectedByJob(
+      (jobs ?? '').split(',').map((j) => j.trim()).filter(Boolean));
+  }
+
+  /**
+   * What a day in the workshop costs, and what each open job order carries.
+   *
+   * Admin only. The figure is built from salaries, which is the one number
+   * on the costing page that nobody else should be able to read off a
+   * banner.
+   */
+  @Get('rolls/day-cost')
+  @Permissions(WAREHOUSE_PERMISSIONS.ROLLS_VIEW)
+  dayCost(@CurrentUser() p: Principal, @Query('month') month?: string) {
+    if (!can(p, 'admin.full')) {
+      throw new ForbiddenException('The workshop day cost is for the admin.');
+    }
+    return this.costing.workshopDayCost(month);
+  }
+
+  /**
+   * Rename odd job order serials to `J.O ###`.
+   *
+   * Run once, and a dry run by default: it rewrites the serial in three
+   * tabs at the same time, so seeing the map before it happens is worth the
+   * extra call. The workshop's own `WS####` numbers are never touched.
+   */
+  @Post('rolls/migrate-serials')
+  @Permissions(WAREHOUSE_PERMISSIONS.TX_MANAGE)
+  migrateSerials(
+    @CurrentUser() p: Principal,
+    @Body() dto?: { apply?: boolean },
+  ) {
+    return this.rolls.migrateJobOrderSerials(p, !dto?.apply);
+  }
+
+  @Post('rolls/complete')
+  @Permissions(WAREHOUSE_PERMISSIONS.TX_WRITE)
+  completeJob(
+    @CurrentUser() p: Principal,
+    @Body() dto: { operationOrder: string; note?: string },
+  ) {
+    return this.rolls.complete(p, dto?.operationOrder, dto?.note);
+  }
+
+  /** The workshop says no more patches are coming. */
+  @Post('rolls/finish')
+  @Permissions(WAREHOUSE_PERMISSIONS.STAGE_QUALITY)
+  finishJob(
+    @CurrentUser() p: Principal,
+    @Body() dto: { operationOrder: string },
+  ) {
+    return this.rolls.finishJobOrder(p, dto?.operationOrder);
+  }
+
   @Post('rolls/close')
   @Permissions(WAREHOUSE_PERMISSIONS.TX_MANAGE)
   closeJob(@CurrentUser() p: Principal, @Body() dto: { operationOrder: string; note?: string }) {
