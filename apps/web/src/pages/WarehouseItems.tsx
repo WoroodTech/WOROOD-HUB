@@ -73,9 +73,12 @@ export function WarehouseItemCard() {
       <Card title="Find an item">
         <SearchSelect
           value={item} onChange={setItem}
-          placeholder="Search by name or code…"
+          placeholder="Search by name, SKU or old code…"
           options={(items.data ?? []).map((i) => ({
-            value: i.name, label: i.name, hint: i.code,
+            value: i.name, label: i.name,
+            /* The canonical identifier where there is one; the retired code
+               is what somebody holding an old label has to match against. */
+            hint: [i.sku, i.code].filter(Boolean).join(' · ') || undefined,
           }))} />
       </Card>
 
@@ -102,9 +105,22 @@ export function WarehouseItemCard() {
               <>
                 <div className="grid__cell" style={{ '--span': 4 } as any}>
                   <div className="tile"><div className="kpi">
-                    <div className="kpi__top"><p className="kpi__label">Code</p></div>
-                    <p className="kpi__value mono">{chosen.code}</p>
-                    <p className="kpi__sub">{chosen.group}</p>
+                    <div className="kpi__top"><p className="kpi__label">SKU</p></div>
+                    <p className="kpi__value mono">{chosen.sku || chosen.code}</p>
+                    <p className="kpi__sub">
+                      {chosen.group}
+                      {/* The retired code, only where the item still has one
+                          and it is not already the headline — so a label
+                          printed last year can be matched by eye. */}
+                      {chosen.sku && chosen.code ? (
+                        <>
+                          {' · '}
+                          <span className="mono" style={{ opacity: 0.65 }}>
+                            was {chosen.code}
+                          </span>
+                        </>
+                      ) : null}
+                    </p>
                   </div>
                   </div>
                 </div>
@@ -310,25 +326,32 @@ export function WarehouseNewItem() {
      between "it did not work" and "add the colour to Keys first". */
   const preview = useQuery({
     queryKey: ['wh', 'item-preview', color, kind, material],
-    queryFn: () => api<{ code: string | null; name: string; group: string; missing: string[] }>(
-      '/warehouse/items/preview', { method: 'POST', body: { color, kind, material } }),
+    queryFn: () => api<{
+      sku: string | null; code: string | null; name: string; group: string;
+      blocked: string | null;
+    }>('/warehouse/items/preview',
+      { method: 'POST', body: { color, kind, material } }),
     enabled: !!(color && kind && material),
   });
 
   const create = useMutation({
-    mutationFn: () => api<{ code: string; name: string; note: string }>('/warehouse/items', {
+    mutationFn: () => api<{
+      sku: string | null; code: string | null; name: string; note?: string;
+    }>('/warehouse/items', {
       method: 'POST',
       body: { color, kind, material, ...(name.trim() ? { name } : {}) },
     }),
     onSuccess: (res) => {
-      setDone(`${res.name} — code ${res.code}. ${res.note}`);
+      setDone(`${res.name} — ${res.sku ?? res.code}.${res.note ? ` ${res.note}` : ''}`);
       setColor(''); setKind(''); setMaterial(''); setName('');
       void qc.invalidateQueries({ queryKey: ['wh'] });
     },
   });
 
   const ready = !!(color && kind && material)
-    && !!preview.data?.code && !create.isPending;
+    && !preview.data?.blocked
+    && !!(preview.data?.sku ?? preview.data?.code)
+    && !create.isPending;
 
   if (options.isLoading) return <LoadingState label="Reading the coding tables" />;
   if (options.isError) {
@@ -383,12 +406,14 @@ export function WarehouseNewItem() {
 
       {preview.data ? (
         <Card title="What the sheet will make">
-          {preview.data.code ? (
+          {!preview.data.blocked ? (
             <div className="grid">
               <div className="grid__cell" style={{ '--span': 6 } as any}>
                 <div className="tile"><div className="kpi">
-                  <div className="kpi__top"><p className="kpi__label">Code</p></div>
-                  <p className="kpi__value mono">{preview.data.code}</p>
+                  <div className="kpi__top"><p className="kpi__label">SKU</p></div>
+                  <p className="kpi__value mono">
+                    {preview.data.sku ?? preview.data.code}
+                  </p>
                   <p className="kpi__sub">{preview.data.group}</p>
                 </div>
                 </div>
@@ -405,11 +430,9 @@ export function WarehouseNewItem() {
               </div>
             </div>
           ) : (
-            <p className="notice notice--warn">
-              The Keys tab has no code for {preview.data.missing.join(', ')}.
-              Add it there first — without a code the item would be created
-              with <span className="mono">#N/A</span> where its code should be.
-            </p>
+            /* The server says why in one sentence; the screen prints it
+               rather than composing its own from a list of absences. */
+            <p className="notice notice--warn">{preview.data.blocked}</p>
           )}
         </Card>
       ) : null}

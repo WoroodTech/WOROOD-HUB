@@ -1,0 +1,170 @@
+[
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35439,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35440,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35441,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35442,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35443,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35444,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35445,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35446,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35447,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35448,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35449,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35450,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35451,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35452,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35453,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35454,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35455,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35456,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35457,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35458,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35459,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35460,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35461,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35462,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "A row with no item, no place, no kind and a quantity of zero, whose own lookup column reports #N/A on a blank key, is a formula the spreadsheet filled past the end of the data -- not a movement. These 24 are contiguous at the bottom of the tab and identical in shape, and their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  }
+]

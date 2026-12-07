@@ -8,7 +8,7 @@
  */
 import { Injectable } from '@nestjs/common';
 import { DateTime } from 'luxon';
-import { WarehouseReaderService } from './sheets/warehouse-reader.service';
+import { WarehouseReader } from './read/warehouse-reader';
 import { counts, WAREHOUSE_LOCATIONS, WAREHOUSE_PURPOSE } from './sheets/tabs';
 import { parseSheetDate } from './sheets/parse-date';
 
@@ -32,7 +32,7 @@ const PACE_DAYS = 7;
 
 @Injectable()
 export class WarehouseInsightsService {
-  constructor(private readonly reader: WarehouseReaderService) {}
+  constructor(private readonly reader: WarehouseReader) {}
 
   /**
    * Each warehouse, broken down by what is inside it.

@@ -19,13 +19,16 @@ import { DateTime } from 'luxon';
 import { Principal } from '../../common/auth';
 import { AuditService } from '../../core/core.module';
 import { WarehouseSheetClient } from './sheets/warehouse-sheet.client';
-import { WarehouseReaderService } from './sheets/warehouse-reader.service';
+import { WarehouseReader } from './read/warehouse-reader';
 import { parseSheetDate, sheetDate } from './sheets/parse-date';
-import { WarehouseTransactionsService } from './transactions.service';
-import { WarehouseDocumentsService } from './documents.service';
+import { WarehouseTxWriter } from './write/warehouse-writers';
+import {
+  SavePlanResult, assertReadyToComplete, completionDetail, completionFlag,
+  reconcile,
+} from './write/rolls-rules';
 import {
   ROLL_NEXT, ROLL_STATUS, RollStatus,
-  ROLLS_CATALOGUE_TABS, normaliseJobStatus, normaliseRollStatus,
+  ROLLS_CATALOGUE_TABS, ROLLS_CATALOGUE, normaliseJobStatus, normaliseRollStatus,
   WORKSHOP_GRADE_DESTINATIONS, WORKSHOP_RECEIVING_WAREHOUSE,
   ROLL_STAGE_WORDS,
   DOCS_REGISTER, DOCS_REGISTER_TAB,
@@ -94,12 +97,25 @@ export class WarehouseRollsService {
 
   constructor(
     private readonly sheet: WarehouseSheetClient,
-    private readonly reader: WarehouseReaderService,
+    private readonly reader: WarehouseReader,
     private readonly audit: AuditService,
     /* Receiving a patch moves stock, and stock is posted in one place. */
-    private readonly txs: WarehouseTransactionsService,
-    /* A handover is a signed paper, and a signed paper has a serial. */
-    private readonly docs: WarehouseDocumentsService,
+    /* The contract, not the Sheets class: this posting has to follow
+       the same switch the controller's does, or stock would land in two
+       different stores on the same day. */
+    private readonly txs: WarehouseTxWriter,
+    /*
+     * `WarehouseDocumentsService` was injected here and never called once.
+     *
+     * It was listed in the write inventory as a third silent path back to
+     * Google — rolls reserving document serials through the Sheets class
+     * while the controller wrote to PostgreSQL. Reading the call sites
+     * rather than the constructor shows there were none: this service
+     * reserves its own handover serials in `nextHandoverSerial()`, off the
+     * Documents Register tab. The dependency is gone rather than rewired,
+     * because a port binding for a call nobody makes is a binding nobody
+     * can test.
+     */
   ) {}
 
   /* ---------------------------------------------------------- reads -- */
@@ -313,18 +329,49 @@ export class WarehouseRollsService {
    * refuses a code that is not in it, and the portal offered free text
    * backed by whatever names the register already held — so a typo opened a
    * roll that no catalogue, purchase order or item card knows about.
+   *
+   * ## The name is column C, and used to be read from column B
+   *
+   * The tab's columns are `SKU Code`, `SKU Group`, `Roll SKU`. This read
+   * column B, so every entry came back named for its group: 156 catalogue
+   * entries sharing four names between them — "Printed Cotton", "Plain
+   * Bamboo", "Innercap Bamboo", "RTW" — in a picker whose whole job is to
+   * let somebody choose one roll rather than another.
+   *
+   * Checked against the register before changing it, because the picker
+   * writes what it returns and a wrong fix would be worse than the bug: of
+   * the 461 register rows carrying both a code and a name, 458 match column
+   * C exactly and **none** match column B. The three that match neither are
+   * the register's own typos ("Scarlet Rouge" for "Scarlet Rouge Roll", a
+   * doubled space) and match C on every other word.
+   *
+   * Resolved by header rather than by position, so the two columns cannot
+   * silently swap roles again if somebody inserts one. The documented
+   * positions are the fallback for a tab whose headers have been renamed,
+   * which is the case where guessing is all that is left.
    */
   async catalogue(): Promise<Array<{ code: string; name: string }>> {
     for (const tab of ROLLS_CATALOGUE_TABS) {
       const rows = await this.sheet.read(tab).catch(() => null);
       if (!rows || rows.length < 2) continue;
 
+      const header = (rows[0] ?? []).map((h: unknown) =>
+        String(h ?? '').trim().toLowerCase());
+      /* `findIndex`, so the first of a repeated header wins: this tab
+         repeats `SKU Group` and `Roll SKU` further along the row. */
+      const at = (name: string, fallback: number) => {
+        const i = header.findIndex((h: string) => h === name);
+        return i >= 0 ? i : fallback;
+      };
+      const codeCol = at(ROLLS_CATALOGUE.codeHeader, ROLLS_CATALOGUE.code);
+      const nameCol = at(ROLLS_CATALOGUE.nameHeader, ROLLS_CATALOGUE.name);
+
       const out: Array<{ code: string; name: string }> = [];
       const seen = new Set<string>();
 
       for (let i = 1; i < rows.length; i++) {
-        const code = String(rows[i]?.[0] ?? '').trim();
-        const name = String(rows[i]?.[1] ?? '').trim();
+        const code = String(rows[i]?.[codeCol] ?? '').trim();
+        const name = String(rows[i]?.[nameCol] ?? '').trim();
         if (!code || !name) continue;
         const key = code.toLowerCase();
         if (seen.has(key)) continue;
@@ -513,8 +560,10 @@ export class WarehouseRollsService {
   async savePlan(p: Principal, dto: {
     items: Array<{ rollId: string; plannedDate?: string; note?: string }>;
     txId?: string;
-  }) {
-    if (await this.alreadyDone(dto.txId)) return { ok: true, duplicate: true };
+  }): Promise<SavePlanResult> {
+    if (await this.alreadyDone(dto.txId)) {
+      return { ok: true, duplicate: true, changes: 0, rolls: 0 };
+    }
 
     const items = dto.items ?? [];
     if (items.length > 500) {
@@ -615,7 +664,10 @@ export class WarehouseRollsService {
       payload: { changes: changes.length, rolls: items.length },
     });
 
-    return { ok: true, changes: changes.length, rolls: items.length };
+    return {
+      ok: true, duplicate: false,
+      changes: changes.length, rolls: items.length,
+    };
   }
 
   /** What the plan has recorded about itself. */
@@ -1409,31 +1461,7 @@ export class WarehouseRollsService {
     }
 
     const batches = await this.batches(job.operationOrder);
-    if (!batches.some((x) => x.status === 'Received')) {
-      throw new BadRequestException('Receive at least one patch first.');
-    }
-
-    const waiting = batches.filter((x) => x.status === 'Reported');
-    if (waiting.length) {
-      throw new BadRequestException(
-        `Patch ${waiting.map((x) => `#${x.batch}`).join(', ')} `
-        + `${waiting.length === 1 ? 'is' : 'are'} reported by the workshop `
-        + 'but not received yet.');
-    }
-
-    /*
-     * The workshop has to have said it is finished.
-     *
-     * Without this the warehouse can close an order while the workshop is
-     * still producing against it, and the pieces that arrive afterwards have
-     * nowhere to go: the order is reconciled, so they read as a shortage
-     * somewhere else.
-     */
-    if (!batches.some((x) => x.fullyDelivered)) {
-      throw new BadRequestException(
-        `The workshop has not closed ${job.operationOrder} yet `
-        + '(Close rolls) — more quantity may still come.');
-    }
+    assertReadyToComplete(batches, job.operationOrder);
 
     const got = batches.filter((x) => x.status === 'Received');
     const a = got.reduce((n, x) => n + x.received.a, 0);
@@ -1453,11 +1481,7 @@ export class WarehouseRollsService {
       b: got.reduce((n, x) => n + x.workshop.b, 0),
       c: got.reduce((n, x) => n + x.workshop.c, 0),
     };
-    let flag = `${rc.flags.join(' · ')} · ${batches.length} patch`
-      + `${batches.length > 1 ? 'es' : ''}`;
-    if (a !== said.a || b !== said.b || c !== said.c) {
-      flag += ` · Differs from workshop (A ${said.a} / B ${said.b} / C ${said.c})`;
-    }
+    const flag = completionFlag(rc, batches.length, { a, b, c }, said);
 
     const at = job.rowNumber;
     await this.sheet.write(ROLLS_WORKSHOP_TAB, `L${at}:P${at}`, [[
@@ -1476,8 +1500,7 @@ export class WarehouseRollsService {
 
     await this.logEvent(p, {
       action: 'Close (warehouse)', reference: job.operationOrder,
-      detail: `A ${a} · B ${b} · C ${c} of expected ${job.expectedUnits} · `
-        + `variance ${rc.variance} (${rc.deficitPct}%) · ${flag}`,
+      detail: completionDetail({ a, b, c }, job.expectedUnits, rc, flag),
     });
     void this.refreshReadingTabs();
 
@@ -1992,43 +2015,11 @@ function whole(v: unknown, what: string): number {
   return n;
 }
 /**
- * The verdict on a finished job order — `rlReconcile_`, unchanged.
- *
- * Variance is what the fabric was expected to yield, less everything that
- * came back as a piece and everything accounted for as waste. A positive
- * number is fabric nobody can account for; a negative one means more came
- * back than the metres should have produced, which is a counting question
- * rather than a windfall.
- *
- * Pure, so it can be tested without a sheet.
+ * `reconcile()` now lives in `write/rolls-rules.ts`, where the PostgreSQL
+ * implementation can reach it without importing this whole service. It is
+ * re-exported here because this is where everything that reads it looks.
  */
-export function reconcile(
-  w: {
-    expected: number; a: number; b: number; c: number;
-    fabricationWaste: number; materialWaste: number; dryClean: number;
-  },
-  limits: { shortagePct: number; checkPct: number; wastePct: number },
-) {
-  const n = (v: unknown) => Number(v) || 0;
-  const expected = n(w.expected);
-  const waste = n(w.fabricationWaste) + n(w.materialWaste) + n(w.dryClean);
-  const variance = expected - (n(w.a) + n(w.b) + n(w.c) + waste);
-
-  const pct = (part: number) =>
-    expected > 0 ? Math.round((part / expected) * 10000) / 100 : 0;
-  const deficitPct = pct(variance);
-  const wastePct = pct(waste);
-
-  const flags: string[] = [];
-  if (deficitPct > limits.shortagePct) flags.push('Shortage — investigate');
-  else if (deficitPct > limits.checkPct) flags.push('Check');
-  else if (deficitPct < -limits.checkPct) flags.push('Over-delivery');
-  else flags.push('OK');
-
-  if (wastePct > limits.wastePct) flags.push(`High waste ${wastePct}%`);
-
-  return { variance, deficitPct, wastePct, flags };
-}
+export { reconcile } from './write/rolls-rules';
 
 
 /* ============================= the log and the reading tabs ============= */

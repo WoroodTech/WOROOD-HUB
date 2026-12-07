@@ -1217,9 +1217,17 @@ export interface ZohoVendor {
 
 /* ---------------------------------------------------------- warehouse -- */
 
-/** An item as the warehouse sheet knows it. */
+/** An item as the warehouse knows it. */
 export interface WarehouseItem {
-  /** The computed code — Item Code in the sheet. */
+  /**
+   * The canonical identifier — `WGS-100053`, `WLPOS-210022`.
+   *
+   * Empty while Google Sheets is the authoritative source, which has no SKU
+   * column: read `sku || code` for this transition release only. The alias
+   * goes away once reads are switched.
+   */
+  sku: string;
+  /** @deprecated The Sheet's Item Code, retired. Use `sku`. */
   code: string;
   /** The computed description. This is what the ledger calls the item. */
   name: string;

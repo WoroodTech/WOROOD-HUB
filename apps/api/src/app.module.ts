@@ -8,6 +8,7 @@ import { TasksModule } from './modules/tasks/tasks.module';
 import { AnnouncementsModule } from './modules/announcements';
 import { FinanceModule } from './modules/finance';
 import { WarehouseModule } from './modules/warehouse/index';
+import { CatalogueModule } from './modules/catalogue/catalogue.module';
 import { JwtAuthGuard, PermissionsGuard } from './common/auth';
 import { config } from './common/config';
 
@@ -26,7 +27,7 @@ import { config } from './common/config';
      imports it, so leaving it out costs nothing elsewhere. */
   imports: [
     CoreModule, AdministrationModule, MeetingRoomsModule, SalesDashboardModule,
-    AnnouncementsModule, FinanceModule, WarehouseModule,
+    AnnouncementsModule, FinanceModule, WarehouseModule, CatalogueModule,
     ...(config.tasks.enabled ? [TasksModule] : []),
   ],
   providers: [

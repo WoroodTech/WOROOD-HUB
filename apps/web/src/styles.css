@@ -4065,6 +4065,20 @@ button, input, select, textarea { font: inherit; color: inherit; }
   letter-spacing: 0.02em;
 }
 
+/*
+ * The retired Sheet Item Code, under the SKU.
+ *
+ * Small and quiet on purpose: it is there so somebody holding a label
+ * printed last year can match it by eye, not as a second identifier. It is
+ * never what the QR encodes, and the line disappears on its own as items
+ * stop carrying one.
+ */
+.qrlabel__was {
+  font-size: 2.1mm;
+  opacity: 0.6;
+  letter-spacing: 0.02em;
+}
+
 .qrlabel__name {
   font-size: 2.6mm;
   line-height: 1.25;

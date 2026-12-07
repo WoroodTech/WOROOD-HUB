@@ -546,7 +546,8 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
                     ls.map((l) => (l.id === line.id ? { ...l, item: v } : l)))}
                   placeholder="Find an item…"
                   options={(items.data ?? []).map((it) => ({
-                    value: it.name, label: it.name, hint: it.code,
+                    /* `sku || code` — see WarehouseItems.tsx. */
+                    value: it.name, label: it.name, hint: it.sku || it.code,
                   }))} />
 
                 <input className="input whline__qty" type="number" min="1" step="1"

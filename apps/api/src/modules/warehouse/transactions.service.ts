@@ -14,80 +14,51 @@ import { DateTime } from 'luxon';
 import { one, query, tx } from '../../common/db';
 import { Principal } from '../../common/auth';
 import { AuditService } from '../../core/core.module';
-import { WarehouseReaderService } from './sheets/warehouse-reader.service';
+import { WarehouseReader } from './read/warehouse-reader';
 import { WarehouseQueueService } from './sheets/warehouse-queue.service';
 import { WarehouseSheetClient } from './sheets/warehouse-sheet.client';
 import { sheetDate } from './sheets/parse-date';
+import { RECEIVING_WAREHOUSE, TX, TX_TYPES, TxType, orderNumber } from './sheets/tabs';
+/*
+ * The rules, from the one place that defines them. Step 2d moved these out of
+ * this file unchanged so the PostgreSQL writer enforces the same ones.
+ */
 import {
-  RECEIVING_WAREHOUSE, RETURN_LOCATION, RETURN_WAREHOUSES,
-  TX, TX_TYPES, TxType, WAREHOUSE_LOCATIONS,
-  orderNumber,
-} from './sheets/tabs';
+  PostInput, PostLine, assertPlaces, assertReferences, cleanLines,
+  directionOf, normalise,
+} from './write/posting-rules';
+import { WarehouseTxWriter } from './write/warehouse-writers';
 
 /** Cairo, because a movement is dated by the day it happened there. */
 const TZ = 'Africa/Cairo';
 
-export interface PostLine {
-  /** The item's description — what the ledger calls it. */
-  item: string;
-  quantity: number;
-}
+/*
+ * The shapes and the rules both writers share.
+ *
+ * Moved to `write/posting-rules.ts` in step 2d, unchanged, and re-exported
+ * here so every existing import keeps working. One definition, because the
+ * Sheets writer and the PostgreSQL writer enforcing slightly different rules
+ * is the failure that would be hardest to see and worst to have.
+ */
+export type { PostLine, PostInput } from './write/posting-rules';
 
-export interface PostInput {
-  /** A key of TX_TYPES: NEW_ORDER, RETURN, RECEIVING, … */
-  type: string;
-  lines: PostLine[];
-
-  warehouse: string;
-  location?: string;
-
-  /** For a transfer: where it goes. The warehouse above is where it leaves. */
-  toWarehouse?: string;
-  toLocation?: string;
-
-  nationalOrder?: string;
-  globalOrder?: string;
-  patch?: string;
-
-    /**
-   * Book this Receiving somewhere other than the supplier warehouse.
-   *
-   * Only the workshop receipt uses it: `rlPostStock_` books pieces coming
-   * back from the workshop into WH-03 as a staging step, then transfers
-   * them out by grade. Booking them into WH-01 instead would make a
-   * workshop receipt indistinguishable from fabric arriving on a lorry, and
-   * the transfers that follow would find nothing to move.
-   *
-   * It also keeps the caller's own patch rather than taking a supplier
-   * serial, because the patch is the job order number and that is what
-   * makes the movement traceable back to the signed paper.
-   */
-  intoWarehouse?: string;
-
-  /** For `Shortage & Over`, which way it goes. */
-  direction?: 'in' | 'out';
-
-  notes?: string;
-
-  /**
-   * The caller's own key for this posting.
-   *
-   * Sent by the browser and reused on a retry, so a connection that drops
-   * after the server accepted the post does not put the same movement in
-   * twice when the person presses the button again.
-   */
-  opId?: string;
-}
-
+/**
+ * Posting, into Google Sheets.
+ *
+ * One of the two implementations of `WarehouseTxWriter`. Extending the
+ * contract rather than merely matching it is what stops the two drifting:
+ * `tsc` now refuses a change here that the PostgreSQL writer does not also
+ * make, and the writer contract suite refuses one that changes the answer.
+ */
 @Injectable()
-export class WarehouseTransactionsService {
+export class WarehouseTransactionsService extends WarehouseTxWriter {
   private readonly log = new Logger('WarehouseTx');
 
   constructor(
-    private readonly reader: WarehouseReaderService,
+    private readonly reader: WarehouseReader,
     private readonly queue: WarehouseQueueService,
     private readonly audit: AuditService,
-  ) {}
+  ) { super(); }
 
   /** The nine kinds, for the forms to offer. */
   types() {
@@ -163,11 +134,11 @@ export class WarehouseTransactionsService {
           };
     }
 
-    const lines = this.cleanLines(dto.lines);
-    this.assertPlaces(type, dto);
-    this.assertReferences(type, dto);
+    const lines = cleanLines(dto.lines);
+    assertPlaces(type, dto);
+    assertReferences(type, dto);
 
-    const direction = this.directionOf(type, dto);
+    const direction = directionOf(type, dto);
 
     /*
      * These checks read independent sheet data. Running them together avoids
@@ -199,22 +170,39 @@ export class WarehouseTransactionsService {
 
     const result = await tx(async (c) => {
       if (opId) {
+        /*
+         * The row count comes back with the ids, because `rows` has to mean
+         * the same thing here as it does on the PostgreSQL path: how many
+         * ledger rows the ORIGINAL posting produced, not how many events
+         * carried them. A transfer is one event holding both legs, so
+         * counting events would report 1 where PostgreSQL reports 2 — and
+         * the shared `PostResult` type is what made that visible.
+         */
         const seen = await c.query(
-          `SELECT id FROM wh_sheet_events WHERE payload->>'opId' = $1`, [opId]);
+          `SELECT id,
+                  CASE WHEN jsonb_typeof(payload->'rows') = 'array'
+                       THEN jsonb_array_length(payload->'rows')
+                       ELSE 1 END AS rows
+             FROM wh_sheet_events WHERE payload->>'opId' = $1`, [opId]);
         if (seen.rows.length) {
           return {
             duplicate: true,
             events: seen.rows.map((row: { id: string }) => row.id),
+            rows: seen.rows.reduce(
+              (n: number, row: { rows: number }) => n + Number(row.rows), 0),
           };
         }
       }
-      return { duplicate: false, events: [] as string[] };
+      return { duplicate: false, events: [] as string[], rows: 0 };
     });
 
     if (result.duplicate) {
       /* Not an error: the first press worked. Saying so is friendlier than
          a refusal that makes somebody check whether it went in. */
-      return { ok: true, alreadyPosted: true, events: result.events };
+      return {
+        ok: true as const, alreadyPosted: true,
+        events: result.events, rows: result.rows,
+      };
     }
 
     const rows = this.buildRows(p, type, dto, lines, direction);
@@ -249,136 +237,10 @@ export class WarehouseTransactionsService {
        posting does not show the old balance. */
     await this.reader.invalidate();
 
-    return { ok: true, alreadyPosted: false, events, rows: rows.length };
+    return { ok: true as const, alreadyPosted: false, events, rows: rows.length };
   }
 
   /* --------------------------------------------------------- checks -- */
-
-  private cleanLines(lines: PostLine[] | undefined): PostLine[] {
-    if (!Array.isArray(lines) || !lines.length) {
-      throw new BadRequestException('Add at least one item.');
-    }
-
-    const out: PostLine[] = [];
-    const seen = new Map<string, number>();
-
-    for (const l of lines) {
-      const item = String(l?.item ?? '').trim();
-      const qty = Number(l?.quantity);
-
-      if (!item) throw new BadRequestException('One of the lines has no item.');
-      if (!Number.isFinite(qty) || qty <= 0) {
-        throw new BadRequestException(`"${item}": the quantity must be 1 or more.`);
-      }
-      if (!Number.isInteger(qty)) {
-        throw new BadRequestException(`"${item}": stock is counted in whole pieces.`);
-      }
-      if (qty > 100_000) {
-        throw new BadRequestException(`"${item}": that quantity looks like a typo.`);
-      }
-
-      /* The same item twice in one posting is added up rather than written
-         as two rows — two rows would make the duplicate check and the
-         balance read both harder to reason about for no gain. */
-      const key = item.toLowerCase();
-      if (seen.has(key)) {
-        out[seen.get(key)!].quantity += qty;
-      } else {
-        seen.set(key, out.length);
-        out.push({ item, quantity: qty });
-      }
-    }
-
-    return out;
-  }
-
-  /** The warehouse and location must exist, and be given when required. */
-  private assertPlaces(type: TxType, dto: PostInput) {
-    const check = (w: string, loc: string, what: string) => {
-      if (!w) throw new BadRequestException(`Choose the ${what}.`);
-
-      const known = WAREHOUSE_LOCATIONS[w];
-      if (known === undefined) {
-        throw new BadRequestException(`${w} is not a warehouse.`);
-      }
-      /* A warehouse with no sub-locations takes none; one that has them
-         needs the right one, not just any string. */
-      if (known.length === 0) {
-        if (loc) throw new BadRequestException(`${w} has no locations inside it.`);
-        return;
-      }
-      if (!loc) {
-        if (type.locationRequired) {
-          throw new BadRequestException(`Choose the location inside ${w}.`);
-        }
-        return;
-      }
-      if (!known.includes(loc)) {
-        throw new BadRequestException(`"${loc}" is not a location in ${w}.`);
-      }
-    };
-
-    /*
-     * A return goes to WH-02 or WH-05, and nowhere else.
-     *
-     * The Apps Script's own rule, word for word: "A return goes to WH-02 or
-     * WH-05 only". WH-02 is the shelf it goes back on sale from and WH-05 is
-     * where it waits to be looked at; a return into the workshop or into
-     * receiving is stock nobody is counting.
-     */
-    if (dto.type === 'RETURN'
-        && !RETURN_WAREHOUSES.includes(dto.warehouse)) {
-      throw new BadRequestException(
-        `A return goes to ${RETURN_WAREHOUSES.join(' or ')} only.`);
-    }
-
-    /*
-     * Inside WH-05 a return lands on Return Check, whatever was chosen.
-     *
-     * The Apps Script sets it rather than asking — `h.loc = 'Return Check'`
-     * — because the other two locations there are quality cycles a return
-     * has not entered yet. Set here too, so a return cannot be filed under
-     * a shelf it is not on.
-     */
-    if (dto.type === 'RETURN' && dto.warehouse === 'WH-05') {
-      dto.location = RETURN_LOCATION;
-    }
-
-    check(dto.warehouse, dto.location ?? '', 'warehouse');
-
-    if (type.mode === 'transfer') {
-      check(dto.toWarehouse ?? '', dto.toLocation ?? '', 'warehouse it goes to');
-      if (dto.warehouse === dto.toWarehouse
-          && (dto.location ?? '') === (dto.toLocation ?? '')) {
-        throw new BadRequestException('A transfer has to go somewhere else.');
-      }
-    }
-  }
-
-  /** An order or a patch, where the kind needs one. */
-  private assertReferences(type: TxType, dto: PostInput) {
-    if (type.order && !String(dto.nationalOrder ?? '').trim()
-        && !String(dto.globalOrder ?? '').trim()) {
-      throw new BadRequestException('Enter the order number.');
-    }
-    if (type.dup === 'patch' && !String(dto.patch ?? '').trim()) {
-      throw new BadRequestException('Enter the patch number.');
-    }
-  }
-
-  /** Which way the stock goes. */
-  private directionOf(type: TxType, dto: PostInput): 'in' | 'out' | 'none' {
-    if (type.mode === 'sel') {
-      if (dto.direction !== 'in' && dto.direction !== 'out') {
-        throw new BadRequestException(
-          `${type.kind} has to say whether this is stock in or stock out.`);
-      }
-      return dto.direction;
-    }
-    if (type.mode === 'transfer') return 'out';
-    if (type.mode === 'none') return 'none';
-    return type.mode;
-  }
 
   /**
    * Every item has to be one the sheet knows.
@@ -536,20 +398,4 @@ export class WarehouseTransactionsService {
 
     return rows;
   }
-}
-
-/**
- * An item name, for comparing.
- *
- * Only ever used to match two names against each other — never to write one.
- * What goes into the ledger is the catalogue's own spelling, double spaces
- * and all, because that is what the existing rows have and what the sheet's
- * own formulas produce.
- *
- * 216 items in the catalogue have a double space in their name: the
- * Description column joins three cells, and the colour cell has a trailing
- * space. Sixteen of those names are already in the ledger exactly like that.
- */
-function normalise(name: string): string {
-  return String(name ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
 }

@@ -1,0 +1,179 @@
+{
+  "spreadsheet": "1JmOjN6xV2eGc4z1-WYlYdWO34vB_hUsz4pKuLJloN0U",
+  "database": "wh_migration_scratch",
+  "at": "2026-12-03T13:46:55.038Z",
+  "counts": {
+    "items": 201,
+    "balances": 1286,
+    "movements": 2000,
+    "warehouses": 5
+  },
+  "comparisons": 10,
+  "dropped": 0,
+  "skipped": 0,
+  "agreed": {},
+  "unexplained": 10263,
+  "findings": [
+    {
+      "method": "movements",
+      "category": "MISMATCH",
+      "cause": "-",
+      "field": "date",
+      "count": 1854
+    },
+    {
+      "method": "movements",
+      "category": "MISMATCH",
+      "cause": "-",
+      "field": "item",
+      "count": 1848
+    },
+    {
+      "method": "balancesIncludingRetired",
+      "category": "PG_MISSING",
+      "cause": "-",
+      "field": "-",
+      "count": 1776
+    },
+    {
+      "method": "balancesIncludingRetired",
+      "category": "PG_EXTRA",
+      "cause": "-",
+      "field": "-",
+      "count": 1606
+    },
+    {
+      "method": "balances",
+      "category": "PG_MISSING",
+      "cause": "-",
+      "field": "-",
+      "count": 1256
+    },
+    {
+      "method": "balances",
+      "category": "PG_EXTRA",
+      "cause": "-",
+      "field": "-",
+      "count": 1234
+    },
+    {
+      "method": "items",
+      "category": "PG_EXTRA",
+      "cause": "-",
+      "field": "-",
+      "count": 195
+    },
+    {
+      "method": "items",
+      "category": "PG_MISSING",
+      "cause": "-",
+      "field": "-",
+      "count": 189
+    },
+    {
+      "method": "movements",
+      "category": "PG_EXTRA",
+      "cause": "-",
+      "field": "-",
+      "count": 144
+    },
+    {
+      "method": "movements",
+      "category": "PG_MISSING",
+      "cause": "-",
+      "field": "-",
+      "count": 142
+    },
+    {
+      "method": "items",
+      "category": "EXPECTED",
+      "cause": "ITEM_GROUP_FROM_CATEGORY",
+      "field": "group",
+      "count": 12
+    },
+    {
+      "method": "items",
+      "category": "EXPECTED",
+      "cause": "ITEM_COLOUR_NOT_MODELLED",
+      "field": "color",
+      "count": 12
+    },
+    {
+      "method": "items",
+      "category": "EXPECTED",
+      "cause": "ITEM_KIND_IS_CATEGORY",
+      "field": "kind",
+      "count": 11
+    },
+    {
+      "method": "itemBalances",
+      "category": "PG_MISSING",
+      "cause": "-",
+      "field": "-",
+      "count": 9
+    },
+    {
+      "method": "items",
+      "category": "EXPECTED",
+      "cause": "ITEM_CODE_RETIRED",
+      "field": "code",
+      "count": 6
+    },
+    {
+      "method": "items",
+      "category": "MISMATCH",
+      "cause": "-",
+      "field": "material",
+      "count": 6
+    },
+    {
+      "method": "movements",
+      "category": "EXPECTED",
+      "cause": "DATE_REPRESENTATION",
+      "field": "date",
+      "count": 2
+    },
+    {
+      "method": "movements",
+      "category": "EXPECTED",
+      "cause": "LEDGER_ZERO_QTY_ABSENT",
+      "field": "-",
+      "count": 2
+    },
+    {
+      "method": "warehouses",
+      "category": "MISMATCH",
+      "cause": "-",
+      "field": "locations",
+      "count": 1
+    },
+    {
+      "method": "nextReceivingSerial",
+      "category": "MISMATCH",
+      "cause": "-",
+      "field": "serial",
+      "count": 1
+    },
+    {
+      "method": "balanceAt",
+      "category": "MISMATCH",
+      "cause": "-",
+      "field": "balance",
+      "count": 1
+    },
+    {
+      "method": "alreadyPosted",
+      "category": "MISMATCH",
+      "cause": "-",
+      "field": "found",
+      "count": 1
+    },
+    {
+      "method": "codingTables",
+      "category": "NOT_MODELLED",
+      "cause": "CODING_TABLES_NOT_MODELLED",
+      "field": "-",
+      "count": 1
+    }
+  ]
+}

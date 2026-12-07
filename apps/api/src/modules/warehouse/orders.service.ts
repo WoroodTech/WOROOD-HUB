@@ -15,17 +15,12 @@
 import {
   BadRequestException, Injectable, Logger, NotFoundException,
 } from '@nestjs/common';
-import { DateTime } from 'luxon';
 import { query } from '../../common/db';
 import { Principal } from '../../common/auth';
 import { AuditService } from '../../core/core.module';
-import { WarehouseSheetClient } from './sheets/warehouse-sheet.client';
-import { WarehouseReaderService } from './sheets/warehouse-reader.service';
-import { WarehouseQueueService } from './sheets/warehouse-queue.service';
-import { TX, TX_TAB, orderNumber } from './sheets/tabs';
-import { sheetDate } from './sheets/parse-date';
-
-const TZ = 'Africa/Cairo';
+import { WarehouseReader } from './read/warehouse-reader';
+import { WarehouseTxWriter } from './write/warehouse-writers';
+import { orderNumber } from './sheets/tabs';
 
 /** Everything sold leaves from here. */
 export const SELLING_WAREHOUSE = 'WH-02';
@@ -51,9 +46,16 @@ export class WarehouseOrdersService {
   private readonly log = new Logger('WarehouseOrders');
 
   constructor(
-    private readonly sheet: WarehouseSheetClient,
-    private readonly reader: WarehouseReaderService,
-    private readonly queue: WarehouseQueueService,
+    private readonly reader: WarehouseReader,
+    /*
+     * The writer contract, not a sheet queue.
+     *
+     * This is the whole of what makes `orders` storage-neutral: it reads
+     * `sd_orders` from PostgreSQL already, and everything else it needs is
+     * behind `WarehouseReader`. There is no `orders.pg.ts` because there is
+     * nothing left for one to do differently.
+     */
+    private readonly txWriter: WarehouseTxWriter,
     private readonly audit: AuditService,
   ) {}
 
@@ -65,43 +67,7 @@ export class WarehouseOrdersService {
    * the whole point of issuing it here is that they cannot.
    */
   async nextPatch(kind = 'NEW ORDER'): Promise<string> {
-    const rows = await this.sheet.read(TX_TAB);
-    let highest = 0;
-    let width = 0;
-    const want = kind.trim().toLowerCase();
-
-    for (let i = 1; i < rows.length; i++) {
-      const patch = String(rows[i]?.[TX.patch] ?? '').trim();
-      /* Plain numbers only: `R.O 007` is a receiving serial and belongs to
-         a different sequence. */
-      const m = patch.match(/^(\d+)$/);
-      if (!m) continue;
-
-      /*
-       * And only this kind of transaction.
-       *
-       * The Apps Script keeps a sequence per kind — `nextPatch_(c, kind)`
-       * takes the highest number whose patch has been used by that kind and
-       * adds one. Taking the highest in the whole column instead handed a
-       * New Order the number a Transfer or a Return had just used, so two
-       * unrelated movements shared a patch and neither could be traced from
-       * it. Receiving and Quality Check are separate again: they carry
-       * `R.O …` and `Q.C …`, which the plain-number test already excludes.
-       */
-      if (String(rows[i]?.[TX.kind] ?? '').trim().toLowerCase() !== want) {
-        continue;
-      }
-
-      const n = Number(m[1]);
-      if (Number.isFinite(n) && n > highest) {
-        highest = n;
-        width = Math.max(width, m[1].length);
-      }
-    }
-
-    const next = String(highest + 1);
-    /* Keep the existing padding, if the sheet uses any. */
-    return width > next.length ? next.padStart(width, '0') : next;
+    return this.reader.nextPatch(kind);
   }
 
   /**
@@ -337,30 +303,43 @@ export class WarehouseOrdersService {
       }
     }
 
-    /* Everything checks out; now it can be written. */
-    const date = sheetDate(DateTime.now().setZone(TZ));
-    const by = WarehouseSheetClient.safe(p.fullName ?? p.email ?? '');
+    /*
+     * Everything checks out; now it can be written — through the writer
+     * contract, which is what makes this one method work against either
+     * store.
+     *
+     * It used to build fifteen-cell rows and enqueue them itself. That is a
+     * direct sheet write in the middle of a service that otherwise reads
+     * PostgreSQL, and it would have gone on writing to the sheet after the
+     * cutover while every other posting went to the ledger — orders missing
+     * from the balances, and nothing failing loudly.
+     *
+     * One post per order rather than per line: an order is one movement
+     * with several lines, its reference identifies it, and `NEW_ORDER`
+     * refuses a reference the ledger already carries.
+     */
     const events: string[] = [];
+    let rows = 0;
 
     for (const o of orders) {
-      for (const l of o.lines) {
-        const row = new Array(15).fill('');
-        row[TX.date] = date;
-        row[TX.itemName] = WarehouseSheetClient.safe(l.item);
-        /* Local and global order numbers live in different columns. */
-        if (o.scope === 'global') {
-          row[TX.globalOrder] = WarehouseSheetClient.safe(orderNumber(o.reference));
-        } else {
-          row[TX.nationalOrder] = WarehouseSheetClient.safe(orderNumber(o.reference));
-        }
-        row[TX.patch] = patch;
-        row[TX.stockOut] = l.quantity;
-        row[TX.warehouse] = SELLING_WAREHOUSE;
-        row[TX.kind] = 'NEW ORDER';
-        row[TX.enteredBy] = by;
+      const ref = orderNumber(o.reference);
+      const posted = await this.txWriter.post(p, {
+        type: 'NEW_ORDER',
+        warehouse: SELLING_WAREHOUSE,
+        patch,
+        /* Local and global order numbers are different columns, and which
+           one it is decides the market the sale is counted in. */
+        ...(o.scope === 'global'
+          ? { globalOrder: ref } : { nationalOrder: ref }),
+        lines: o.lines.map((l) => ({ item: l.item, quantity: l.quantity })),
+        /* Derived from the order itself, so a retry after a dropped
+           connection posts it once however many times the button is
+           pressed. The reference is what `NEW_ORDER` deduplicates on. */
+        opId: `neworder:${ref}`.replace(/[^0-9a-zA-Z:.-]/g, '-'),
+      }, false);
 
-        events.push(await this.queue.enqueue('LEDGER_ROW', row));
-      }
+      events.push(...posted.events);
+      rows += posted.rows;
     }
 
     await this.audit.write({
@@ -368,7 +347,7 @@ export class WarehouseOrdersService {
       entityType: 'warehouse_patch', entityId: patch,
       payload: {
         orders: orders.length,
-        rows: events.length,
+        rows,
         pieces: orders.reduce(
           (n, o) => n + o.lines.reduce((m, l) => m + l.quantity, 0), 0),
       },
@@ -380,7 +359,8 @@ export class WarehouseOrdersService {
       ok: true,
       patch,
       orders: orders.length,
-      rows: events.length,
+      /* Ledger rows, which is one per line on either store. */
+      rows,
       pieces: orders.reduce(
         (n, o) => n + o.lines.reduce((m, l) => m + l.quantity, 0), 0),
     };
@@ -398,7 +378,15 @@ export class WarehouseOrdersService {
     const name = String(patch ?? '').trim().replace(/^#/, '');
     if (!name) throw new BadRequestException('Which patch?');
 
-    const rows = await this.sheet.read(TX_TAB);
+    /*
+     * The patch's own rows, through the reader rather than off the tab.
+     *
+     * `movements()` is newest-first and capped; one patch is a handful of
+     * rows, so the cap is never reached by a real patch — and reading it
+     * here means the paper is printed from whichever store the reads are
+     * coming from, rather than always from the sheet.
+     */
+    const ledger = await this.reader.movements({ patch: name, limit: 2000 });
     const items = await this.reader.items();
     const groupOf = new Map(items.map((i) => [loose(i.name), i.group || 'Other']));
 
@@ -407,27 +395,24 @@ export class WarehouseOrdersService {
     let entered = '';
     let date: any = '';
 
-    for (let i = 1; i < rows.length; i++) {
-      const r = rows[i] ?? [];
-      if (String(r[TX.patch] ?? '').trim() !== name) continue;
-
-      const kind = String(r[TX.kind] ?? '').trim();
+    /* Oldest first, so `entered` and `date` take the first row of the patch
+       rather than the last — the paper says when the patch was made. */
+    for (const r of [...ledger].reverse()) {
+      const kind = String(r.kind ?? '').trim();
       if (kind === 'Transfer' || kind === 'Quality Check') continue;
 
-      const item = String(r[TX.itemName] ?? '').trim();
+      const item = String(r.item ?? '').trim();
       if (!item) continue;
 
-      const out = Number(r[TX.stockOut]) || 0;
-      const inQty = Number(r[TX.stockIn]) || 0;
-      const qty = out || inQty;
+      const qty = (Number(r.stockOut) || 0) || (Number(r.stockIn) || 0);
       if (!qty) continue;
 
-      const ref = String(r[TX.nationalOrder] ?? '').trim()
-        || String(r[TX.globalOrder] ?? '').trim();
+      const ref = String(r.nationalOrder ?? '').trim()
+        || String(r.globalOrder ?? '').trim();
       if (ref) orders.add(ref);
 
-      entered ||= String(r[TX.enteredBy] ?? '').trim();
-      date ||= r[TX.date] ?? '';
+      entered ||= String(r.enteredBy ?? '').trim();
+      date ||= r.date ?? '';
 
       lines.push({
         item, order: ref, quantity: qty, kind,

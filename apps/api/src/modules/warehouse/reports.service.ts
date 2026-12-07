@@ -12,7 +12,7 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { DateTime } from 'luxon';
 import { one, query } from '../../common/db';
-import { WarehouseReaderService } from './sheets/warehouse-reader.service';
+import { WarehouseReader } from './read/warehouse-reader';
 import { SELLABLE, counts } from './sheets/tabs';
 import { parseSheetDate } from './sheets/parse-date';
 
@@ -30,7 +30,7 @@ export interface ReportRange { from: string; to: string }
 export class WarehouseReportsService {
   private readonly log = new Logger('WarehouseReports');
 
-  constructor(private readonly reader: WarehouseReaderService) {}
+  constructor(private readonly reader: WarehouseReader) {}
 
   /**
    * Build a report, or return the one built recently.

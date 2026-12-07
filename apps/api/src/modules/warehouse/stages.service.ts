@@ -17,7 +17,7 @@ import {
   BadRequestException, Inject, Injectable, Logger, NotFoundException,
   forwardRef,
 } from '@nestjs/common';
-import { WarehouseRollsService } from './rolls.service';
+import { WAREHOUSE_ROLLS, WarehouseRollsPort } from './write/ports';
 import { DateTime } from 'luxon';
 import { Principal } from '../../common/auth';
 import { AuditService } from '../../core/core.module';
@@ -74,7 +74,7 @@ export const LOT_STATUS = [
 ] as const;
 export type LotStatus = (typeof LOT_STATUS)[number];
 
-const LOT_NEXT: Record<LotStatus, LotStatus[]> = {
+export const LOT_NEXT: Record<LotStatus, LotStatus[]> = {
   /* Cut, and waiting for somebody to make something from it. */
   Production: ['Quality'],
   /* A quantity has been claimed and is waiting to be counted. */
@@ -117,10 +117,16 @@ export class WarehouseStagesService {
   constructor(
     private readonly sheet: WarehouseSheetClient,
     private readonly audit: AuditService,
-    /* Sending a lot to the warehouse reports a batch against the job
-       order, which is the rolls cycle's business, not the stages'. */
-    @Inject(forwardRef(() => WarehouseRollsService))
-    private readonly rolls: WarehouseRollsService,
+    /*
+     * Sending a lot to the warehouse reports a batch against the job order,
+     * which is the rolls cycle's business, not the stages'.
+     *
+     * Through the port, so the report lands wherever the switch says. The
+     * `forwardRef` is gone with the class reference it existed for: the
+     * token is a string and needs no module-load ordering.
+     */
+    @Inject(WAREHOUSE_ROLLS)
+    private readonly rolls: WarehouseRollsPort,
   ) {}
 
   /* ---------------------------------------------------------- reads -- */
@@ -358,8 +364,20 @@ export class WarehouseStagesService {
         /* Across the order, not per lot: a lot short here and a lot over
            there is a counting problem, not a loss. */
         difference: lots.reduce((n, l) => n + l.difference, 0),
-        withWarehouse: lots.filter((l) => l.status === 'With warehouse').length,
-        open: lots.filter((l) => l.status !== 'With warehouse').length,
+        /*
+         * `Warehouse`, not `With warehouse`.
+         *
+         * `With warehouse` is one of the words the portal used to write, and
+         * `normaliseLotStatus` maps it **to** `Warehouse` — so `lots()` can
+         * never return it and this comparison was never true. `withWarehouse`
+         * read 0 however many lots had been handed over, and `open` counted
+         * every lot including the finished ones.
+         *
+         * The same mistake this file's own header describes, left in the one
+         * place that reads the statuses rather than writes them.
+         */
+        withWarehouse: lots.filter((l) => l.status === 'Warehouse').length,
+        open: lots.filter((l) => l.status !== 'Warehouse').length,
       },
     };
   }

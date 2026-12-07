@@ -12,8 +12,8 @@
  * query that filled it failed into one.
  */
 import {
-  BadRequestException, Body, Controller, ForbiddenException, Get, Module, Param,
-  ParseUUIDPipe,
+  BadRequestException, Body, Controller, ForbiddenException, Get, Inject,
+  Logger, Module, Param, ParseUUIDPipe,
   Delete, Post, Query,
 } from '@nestjs/common';
 import { CurrentUser, Permissions, Principal, can } from '../../common/auth';
@@ -23,12 +23,19 @@ import { registerHubModule } from '../../core/hub-registry';
 import { CoreModule } from '../../core/core.module';
 import { WarehouseSheetClient } from './sheets/warehouse-sheet.client';
 import { WarehouseReaderService } from './sheets/warehouse-reader.service';
+import { WarehouseReader } from './read/warehouse-reader';
+import { WarehousePgReader } from './read/warehouse-pg.reader';
+import {
+  WarehouseComparingReader, compareSettingsFromConfig,
+} from './read/warehouse-comparing.reader';
 import { WarehouseQueueService } from './sheets/warehouse-queue.service';
 import { WarehouseWorker } from './sheets/warehouse-worker';
 import {
   SubjectKind, WarehouseAttachmentsService,
 } from './attachments.service';
 import { WarehouseTransactionsService, PostInput } from './transactions.service';
+import { WarehouseTxWriter } from './write/warehouse-writers';
+import { WarehousePgLedgerWriter } from './write/ledger-writer';
 import { WarehouseApprovalsService } from './approvals.service';
 import { WarehouseDashboardService } from './dashboard.service';
 import { WarehouseItemsService, CreateItemInput } from './items.service';
@@ -41,6 +48,26 @@ import { WarehouseDocumentsService } from './documents.service';
 import { WarehouseCostingService } from './costing.service';
 import { WarehouseOrdersService } from './orders.service';
 import { WarehouseReportsService } from './reports.service';
+import { CatalogueModule } from '../catalogue/catalogue.module';
+
+/* The ports, and the PostgreSQL class behind each one. */
+import {
+  WAREHOUSE_APPROVALS, WAREHOUSE_COSTING, WAREHOUSE_DOCUMENTS,
+  WAREHOUSE_ITEMS, WAREHOUSE_ORDERS, WAREHOUSE_QC, WAREHOUSE_RETURNS,
+  WAREHOUSE_ROLLS, WAREHOUSE_STAGES,
+  WarehouseApprovalsPort, WarehouseCostingPort, WarehouseDocumentsPort,
+  WarehouseItemsPort, WarehouseOrdersPort, WarehouseQcPort,
+  WarehouseReturnsPort, WarehouseRollsPort, WarehouseStagesPort,
+} from './write/ports';
+import { WarehouseDocumentsPgService } from './write/documents.pg';
+import { WarehouseApprovalsPgService } from './write/approvals.pg';
+import { WarehouseCostingPgService } from './write/costing.pg';
+import { WarehouseReturnsPgService } from './write/returns.pg';
+import { WarehouseStagesPgService } from './write/stages.pg';
+import { WarehouseQcPgService } from './write/qc.pg';
+import { WarehouseRollsPgService } from './write/rolls.pg';
+import { WarehouseItemsPgService } from './write/items.pg';
+import { WarehouseItemCreator } from './write/item-creator';
 
 export const WAREHOUSE_PERMISSIONS = {
   VIEW: 'warehouse.view',
@@ -161,23 +188,60 @@ registerHubModule({
 @Controller('warehouse')
 export class WarehouseController {
   constructor(
-    private readonly reader: WarehouseReaderService,
+    private readonly reader: WarehouseReader,
     private readonly queue: WarehouseQueueService,
     private readonly txs: WarehouseTransactionsService,
-    private readonly approvals: WarehouseApprovalsService,
-    private readonly sheet: WarehouseSheetClient,
+    /* Where a posting actually lands. `txs` is kept for `types()` and
+       `nextSerial()`, which read and do not write. */
+    private readonly txWriter: WarehouseTxWriter,
+    /*
+     * Every domain by its port, not by the class that satisfies it.
+     *
+     * A controller holding `WarehouseRollsService` would go on writing to
+     * Google after the switch while the posting beside it went to
+     * PostgreSQL — the exact failure `write/ports.ts` exists to prevent, and
+     * one that fails silently rather than loudly. The `@Inject` is needed
+     * because a `Pick<>` type has no runtime value for Nest to resolve by.
+     */
+    @Inject(WAREHOUSE_APPROVALS)
+    private readonly approvals: WarehouseApprovalsPort,
+    /*
+     * `WarehouseSheetClient` was injected here and never called.
+     *
+     * A controller holding the sheet client directly is the clearest form
+     * of the thing step 2 is auditing for, so it is gone rather than left
+     * to be explained. `queue` below stays because `sheet/health` genuinely
+     * reads it — and reading whether the outbox is draining is not a write.
+     */
     private readonly dashboard: WarehouseDashboardService,
-    private readonly itemsSvc: WarehouseItemsService,
+    @Inject(WAREHOUSE_ITEMS)
+    private readonly itemsSvc: WarehouseItemsPort,
     private readonly insights: WarehouseInsightsService,
     private readonly attachmentsSvc: WarehouseAttachmentsService,
-    private readonly rolls: WarehouseRollsService,
-    private readonly stages: WarehouseStagesService,
-    private readonly qc: WarehouseQcService,
-    private readonly returns: WarehouseReturnsService,
-    private readonly docs: WarehouseDocumentsService,
-    private readonly costing: WarehouseCostingService,
-    private readonly orders: WarehouseOrdersService,
+    @Inject(WAREHOUSE_ROLLS)
+    private readonly rolls: WarehouseRollsPort,
+    @Inject(WAREHOUSE_STAGES)
+    private readonly stages: WarehouseStagesPort,
+    @Inject(WAREHOUSE_QC)
+    private readonly qc: WarehouseQcPort,
+    @Inject(WAREHOUSE_RETURNS)
+    private readonly returns: WarehouseReturnsPort,
+    @Inject(WAREHOUSE_DOCUMENTS)
+    private readonly docs: WarehouseDocumentsPort,
+    @Inject(WAREHOUSE_COSTING)
+    private readonly costing: WarehouseCostingPort,
+    @Inject(WAREHOUSE_ORDERS)
+    private readonly orders: WarehouseOrdersPort,
     private readonly reports: WarehouseReportsService,
+    /*
+     * The three operations outside every port, each classified in
+     * `ORPHANS`: two one-off repairs aimed at historical sheet rows, and
+     * the reading tabs the sheet rebuilds after a write. They stay bound to
+     * the Sheets service deliberately and stop being reachable when the
+     * Sheet does.
+     */
+    private readonly sheetOnlyRolls: WarehouseRollsService,
+    private readonly sheetOnlyQc: WarehouseQcService,
   ) {}
 
   /* --------------------------------------------------------- reports -- */
@@ -645,7 +709,7 @@ export class WarehouseController {
     if (!can(p, 'admin.full')) {
       throw new ForbiddenException('Rebuilding a batch is for the admin.');
     }
-    return this.qc.backfill(p, dto?.serial);
+    return this.sheetOnlyQc.backfill(p, dto?.serial);
   }
 
   @Post('qc/short')
@@ -938,7 +1002,7 @@ export class WarehouseController {
     @CurrentUser() p: Principal,
     @Body() dto?: { apply?: boolean },
   ) {
-    return this.rolls.migrateJobOrderSerials(p, !dto?.apply);
+    return this.sheetOnlyRolls.migrateJobOrderSerials(p, !dto?.apply);
   }
 
   @Post('rolls/complete')
@@ -1119,7 +1183,7 @@ export class WarehouseController {
     if (!dto || typeof dto !== 'object') {
       throw new BadRequestException('Nothing to post.');
     }
-    return this.txs.post(p, dto, can(p, WAREHOUSE_PERMISSIONS.TX_MANAGE));
+    return this.txWriter.post(p, dto, can(p, WAREHOUSE_PERMISSIONS.TX_MANAGE));
   }
 
   /* ---------------------------------------------------- approvals -- */
@@ -1190,10 +1254,164 @@ export class WarehouseController {
   }
 }
 
+/**
+ * One binding per domain: the token, the Sheets class, the PostgreSQL class.
+ *
+ * Written as data so that adding a domain is a line in this table rather
+ * than a factory somebody copies and forgets to edit. The `as any` on the
+ * implementations is confined here: `conformance.ts` has already proved
+ * each pair satisfies its port, and Nest's provider types cannot express
+ * "these two both satisfy that `Pick<>`".
+ */
+const WAREHOUSE_DOMAINS: Array<[string, any, any]> = [
+  [WAREHOUSE_DOCUMENTS, WarehouseDocumentsService, WarehouseDocumentsPgService],
+  [WAREHOUSE_APPROVALS, WarehouseApprovalsService, WarehouseApprovalsPgService],
+  [WAREHOUSE_COSTING, WarehouseCostingService, WarehouseCostingPgService],
+  [WAREHOUSE_RETURNS, WarehouseReturnsService, WarehouseReturnsPgService],
+  [WAREHOUSE_STAGES, WarehouseStagesService, WarehouseStagesPgService],
+  [WAREHOUSE_QC, WarehouseQcService, WarehouseQcPgService],
+  [WAREHOUSE_ROLLS, WarehouseRollsService, WarehouseRollsPgService],
+  [WAREHOUSE_ITEMS, WarehouseItemsService, WarehouseItemsPgService],
+  /*
+   * `orders` is storage-neutral: one class, bound to its own token so that
+   * callers depend on the port like every other domain. See the note at the
+   * bottom of `write/conformance.ts`.
+   */
+  [WAREHOUSE_ORDERS, WarehouseOrdersService, WarehouseOrdersService],
+];
+
+const domainBindings = () => WAREHOUSE_DOMAINS.map(([token, sheets, pg]) => ({
+  provide: token,
+  inject: [sheets, pg],
+  useFactory: (sheetsImpl: any, pgImpl: any) =>
+    (config.warehouseWrites.target === 'postgres' ? pgImpl : sheetsImpl),
+}));
+
 @Module({
-  imports: [CoreModule],
+  imports: [CoreModule, CatalogueModule],
   controllers: [WarehouseController],
   providers: [
+    /*
+     * The read side, and the only place that says which implementation
+     * answers.
+     *
+     * Phase 5 step 2a made every service depend on the `WarehouseReader`
+     * contract rather than on the Sheets class that satisfies it. Step 2c
+     * turned this into a factory so that a comparison can be wrapped around
+     * it — and the wrapping is the entire difference between the two modes:
+     *
+     *   off (the default)  this IS `WarehouseReaderService`. Not a wrapper
+     *                      that forwards, not an equivalent object: the same
+     *                      instance, so there is nothing to go wrong.
+     *   on                 the Sheets reader still answers every call and
+     *                      every response is still its. PostgreSQL is asked
+     *                      the same question afterwards, off the request's
+     *                      critical path, and disagreements are logged.
+     *
+     * **Google Sheets is authoritative in both modes.** Nothing here can
+     * make PostgreSQL answer a request; that is step 3a and it is a
+     * different change to this same line.
+     *
+     * `useExisting` became `useFactory` with `WarehouseReaderService`
+     * injected rather than constructed, for the reason it was `useExisting`
+     * before: that class holds the cache revision logic, and a second
+     * instance would be a second cache racing the first.
+     */
+    {
+      provide: WarehouseReader,
+      inject: [WarehouseReaderService],
+      useFactory: (sheets: WarehouseReaderService): WarehouseReader => {
+        /*
+         * Step 3a of the cutover, and the only line that decides who answers.
+         *
+         * Checked before comparison, because the two are mutually exclusive
+         * rather than layered: once PostgreSQL is the answer there is no
+         * second opinion to take, and a comparing reader wrapped around it
+         * would read the same database twice and report that it agrees with
+         * itself.
+         *
+         * `WarehousePgReader` is constructed rather than injected so that it
+         * takes the shared pool, the same as any other caller. The scoped
+         * READ ONLY runner belongs to comparison mode, where the reader is a
+         * passenger on somebody else's request; here it IS the request.
+         */
+        if (config.warehouseReads.target === 'postgres') {
+          new Logger('WarehouseReads').warn(JSON.stringify({
+            evt: 'warehouse.reads.postgres',
+            note: 'Warehouse reads are being answered from PostgreSQL. The '
+              + 'spreadsheet is no longer read. Writes are unaffected and '
+              + 'still go wherever WAREHOUSE_WRITES says.',
+          }));
+          return new WarehousePgReader();
+        }
+        if (!config.warehouseReadCompare.enabled) return sheets;
+        const settings = compareSettingsFromConfig();
+        new Logger('WarehouseReadCompare').warn(JSON.stringify({
+          evt: 'warehouse.read.compare.enabled',
+          note: 'Google Sheets remains authoritative; PostgreSQL is read for '
+            + 'comparison only and cannot affect a response.',
+          ...settings,
+        }));
+        return new WarehouseComparingReader(sheets, settings);
+      },
+    },
+
+    /*
+     * The write side, and the only place that says where a posting lands.
+     *
+     * Exactly the shape of the read binding above, for exactly the reason:
+     * one line decides, and every caller — the controller, QC, Rolls —
+     * depends on the contract rather than on whichever class satisfies it.
+     * A service that kept hold of the Sheets class would go on writing to
+     * Google after the switch, which is the specific failure this binding
+     * exists to make impossible.
+     *
+     *   sheets (the default)  this IS `WarehouseTransactionsService`.
+     *   postgres              `WarehousePgLedgerWriter`, and the Sheet stops
+     *                         receiving movements.
+     *
+     * **Not flipped by this change.** Switching it is step 5 of the approved
+     * order and comes after the backfill is verified, because the first
+     * posting that lands only in PostgreSQL makes the Sheet stale.
+     */
+    {
+      provide: WarehouseTxWriter,
+      inject: [WarehouseTransactionsService, WarehousePgLedgerWriter],
+      useFactory: (
+        sheets: WarehouseTransactionsService,
+        postgres: WarehousePgLedgerWriter,
+      ): WarehouseTxWriter => {
+        if (config.warehouseWrites.target !== 'postgres') return sheets;
+        new Logger('WarehouseWrites').warn(JSON.stringify({
+          evt: 'warehouse.writes.postgres',
+          note: 'Movements are being written to PostgreSQL. Google Sheets no '
+            + 'longer receives them and is stale from this point.',
+        }));
+        return postgres;
+      },
+    },
+
+    /*
+     * The other nine domains, bound exactly as the two above are.
+     *
+     * Every one is a `Pick<>` over the Sheets service (see `write/ports.ts`),
+     * both implementations are proved to satisfy it at compile time by
+     * `write/conformance.ts`, and this is the single place that says which
+     * one answers. The factories are generated from one helper rather than
+     * written out nine times, because nine near-identical factories is nine
+     * chances to bind the wrong class to the right token.
+     *
+     * **Not flipped by this change.** `config.warehouseWrites.target` is
+     * `sheets` until step 5.
+     */
+    ...domainBindings(),
+
+    WarehousePgLedgerWriter,
+    WarehouseDocumentsPgService, WarehouseApprovalsPgService,
+    WarehouseCostingPgService, WarehouseReturnsPgService,
+    WarehouseStagesPgService, WarehouseQcPgService, WarehouseRollsPgService,
+    WarehouseItemCreator, WarehouseItemsPgService,
+
     WarehouseSheetClient, WarehouseReaderService, WarehouseQueueService,
     WarehouseWorker, WarehouseAttachmentsService,
     WarehouseTransactionsService, WarehouseApprovalsService,
@@ -1203,6 +1421,10 @@ export class WarehouseController {
     WarehouseOrdersService, WarehouseReportsService,
   ],
   exports: [
+    WarehouseReader, WarehouseTxWriter,
+    WAREHOUSE_DOCUMENTS, WAREHOUSE_APPROVALS, WAREHOUSE_COSTING,
+    WAREHOUSE_RETURNS, WAREHOUSE_STAGES, WAREHOUSE_QC, WAREHOUSE_ROLLS,
+    WAREHOUSE_ITEMS, WAREHOUSE_ORDERS,
     WarehouseSheetClient, WarehouseReaderService, WarehouseQueueService,
     WarehouseTransactionsService, WarehouseApprovalsService,
   ],

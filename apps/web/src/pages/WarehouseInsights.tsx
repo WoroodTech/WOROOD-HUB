@@ -226,7 +226,11 @@ export function WarehouseFindItem() {
         value={item} onChange={setItem}
         placeholder="Search by name or code…"
         options={(items.data ?? []).map((i) => ({
-          value: i.name, label: i.name, hint: i.code,
+          /* `sku || code`, like the other item pickers: the Sheet fills
+             `code` and leaves `sku` empty, PostgreSQL does the reverse for
+             most items. Reading one alone blanks the hint on whichever side
+             of the cutover does not fill it. See ITEM_CODE_TRANSITION.md. */
+          value: i.name, label: i.name, hint: i.sku || i.code,
         }))} />
 
       {!item ? null

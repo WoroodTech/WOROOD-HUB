@@ -15,8 +15,11 @@ import { BadRequestException, Injectable, Logger, NotFoundException } from '@nes
 import { one, query } from '../../common/db';
 import { Principal } from '../../common/auth';
 import { AuditService } from '../../core/core.module';
-import { WarehouseReaderService } from './sheets/warehouse-reader.service';
+import { WarehouseReader } from './read/warehouse-reader';
 import { WarehouseSheetClient } from './sheets/warehouse-sheet.client';
+import {
+  ApprovalRequestInput, assertIdentifiesAMovement, assertKind, requireReason,
+} from './write/approvals-rules';
 import {
   CHANGE, CHANGE_TAB, RETURN_LOCATION, RETURN_WAREHOUSES, TX, TX_TAB,
   WAREHOUSE_LOCATIONS,
@@ -28,7 +31,7 @@ export class WarehouseApprovalsService {
 
   constructor(
     private readonly sheet: WarehouseSheetClient,
-    private readonly reader: WarehouseReaderService,
+    private readonly reader: WarehouseReader,
     private readonly audit: AuditService,
   ) {}
 
@@ -40,29 +43,24 @@ export class WarehouseApprovalsService {
    * meantime, and a number that was right at request time can be wrong by the
    * time somebody decides.
    */
-  async request(p: Principal, dto: {
-    kind: 'EDIT' | 'DELETE';
-    rowNumber: number;
-    changes?: Record<string, string | number>;
-    reason?: string;
-  }) {
-    if (dto.kind !== 'EDIT' && dto.kind !== 'DELETE') {
-      throw new BadRequestException('A request is either an edit or a delete.');
-    }
-    if (!Number.isInteger(dto.rowNumber) || dto.rowNumber < 2) {
-      throw new BadRequestException('That is not a row in the ledger.');
+  async request(p: Principal, dto: ApprovalRequestInput) {
+    assertKind(dto.kind);
+    assertIdentifiesAMovement(dto);
+    /* This implementation needs the row; it has no other handle on the
+       Sheet. A request naming only a movement id is one for the PostgreSQL
+       implementation to answer, and saying so beats a confusing refusal
+       about rows. */
+    if (!Number.isInteger(dto.rowNumber) || Number(dto.rowNumber) < 2) {
+      throw new BadRequestException(
+        'That is not a row in the ledger. While the Sheet is authoritative a '
+        + 'correction has to name the row it changes.');
     }
 
-    const reason = String(dto.reason ?? '').trim();
-    if (!reason) {
-      /* Required, because the manager deciding it has only this to go on and
-         the row itself rarely says why it is wrong. */
-      throw new BadRequestException('Say why — the manager deciding this reads it.');
-    }
+    const reason = requireReason(dto.reason);
 
     /* What the row says now, stored with the request. A manager deciding it
        tomorrow should see what the requester saw, not what it has become. */
-    const current = await this.rowAt(dto.rowNumber);
+    const current = await this.rowAt(dto.rowNumber!);
     if (!current) throw new NotFoundException('That row is not in the ledger.');
 
     const row = await one<any>(
@@ -74,7 +72,7 @@ export class WarehouseApprovalsService {
     await this.audit.write({
       actorId: p.id, moduleKey: 'warehouse', action: 'warehouse.approval.request',
       entityType: 'warehouse_approval', entityId: row.id,
-      payload: { kind: dto.kind, rowNumber: dto.rowNumber },
+      payload: { kind: dto.kind, rowNumber: dto.rowNumber ?? null },
     });
 
     return { ok: true, id: row.id as string };
@@ -134,7 +132,18 @@ export class WarehouseApprovalsService {
     return rows.map((r) => ({
       id: r.id,
       kind: r.kind,
-      rowNumber: Number(r.target_ref),
+      /*
+       * Both renderings of the same column, so neither consumer breaks.
+       *
+       * `target_ref` holds a sheet row number while the Sheet is
+       * authoritative and a movement id afterwards. The screen was written
+       * against `rowNumber`, so it keeps it — 0 where there is no sheet row,
+       * exactly as `MovementRow.rowNumber` reports 0 for a movement the
+       * application wrote. `movementId` carries the real reference and is
+       * what anything new should read.
+       */
+      rowNumber: Number.isFinite(Number(r.target_ref)) ? Number(r.target_ref) : 0,
+      movementId: String(r.target_ref ?? ''),
       changes: r.payload?.changes ?? {},
       snapshot: r.payload?.snapshot ?? null,
       reason: r.reason,
@@ -152,6 +161,27 @@ export class WarehouseApprovalsService {
    * one "already decided", rather than two applications of the same change.
    */
   async decide(p: Principal, id: string, approve: boolean, note?: string) {
+    /*
+     * Refuse a self-decision **before** claiming it.
+     *
+     * `wh_approvals` has a constraint refusing `decided_by = requested_by`,
+     * and that constraint is the real guard. But the claim below is the
+     * statement that sets `decided_by`, so the constraint fires *inside* it
+     * — and the check further down, which exists to turn it into a sentence
+     * somebody can act on, was unreachable. A requester deciding their own
+     * request got a raw constraint violation.
+     *
+     * Read first, then claim. The constraint still has the last word if
+     * anything changes between the two.
+     */
+    const asked = await one<any>(
+      `SELECT requested_by FROM wh_approvals WHERE id = $1`, [id]);
+    if (!asked) throw new NotFoundException('No such request.');
+    if (asked.requested_by === p.id) {
+      throw new BadRequestException(
+        'You raised this request, so somebody else has to decide it.');
+    }
+
     const claimed = await one<any>(
       `UPDATE wh_approvals
           SET status = 'PROCESSING', decided_by = $2
