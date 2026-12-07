@@ -781,5 +781,117 @@
       "14": "Moataz"
     },
     "rationale": "The 147-unit Innercap transfer, leg 2 of 2 (rows 50972 and 50973, Frappe Innercap Bamboo, 29 Nov 2026, entered by Moataz). 147 out on one leg and 147 in on the other, with neither leg naming a warehouse. It could have been imported as a pair under IMPORT_AS if the two warehouses were known. They are not, and WoRood confirmed the exclusion rather than supply them, on the explicit instruction not to invent warehouse assignments. What is given up is the record of which two places the stock moved between; what is not given up is any stock figure, because the pair nets to zero and the sheet's own Balance column reads 0 on both legs. Verified against the workbook's ' Warehouses Summury' tab, which is SUMIF over this same ledger: 2,692 of 2,700 item-by-warehouse figures agree exactly and this item is not among the 8 that differ. Both rows' cells stay in wh_import_quarantine in full, so the movement is recoverable from the evidence if the two warehouses are ever established -- an exclusion here is a decision not to guess, not a deletion. DECIDED 2026-12-07 by WoRood, as a row-level decision rather than a rule over NO_WAREHOUSE."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 3256,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "5-Aug-2026",
+      "1": "Althea  Printed Cotton",
+      "8": "",
+      "9": "1",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually. A Cancelled line of 1 unit naming an item and no warehouse. It is not a net-zero pair and this rationale does not pretend otherwise: the quantity is real text in the Stock Out column. What makes excluding it right rather than merely necessary is that the sheet itself does not count it -- the Balance column reads 0 on this row -- and the workbook's ' Warehouses Summury' tab, a SUMIF over this same ledger, agrees with our figures on 2,692 of 2,700 item-by-warehouse cells with this item not among the 8 that differ. Importing it instead would mean inventing the warehouse it happened in, which is the one thing not on the table. wh_movements.warehouse_id is NOT NULL, so there is no place to post it to even if we wanted one. The cells stay in wh_import_quarantine in full and the expect block pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk, so a row that changes underneath this decision is refused rather than excluded. DECIDED 2026-12-07 by WoRood, closing the last of the 53 rows in this group."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 3258,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "5-Aug-2026",
+      "1": "Althea  Printed Cotton",
+      "8": "",
+      "9": "1",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually. A Cancelled line of 1 unit naming an item and no warehouse. It is not a net-zero pair and this rationale does not pretend otherwise: the quantity is real text in the Stock Out column. What makes excluding it right rather than merely necessary is that the sheet itself does not count it -- the Balance column reads 0 on this row -- and the workbook's ' Warehouses Summury' tab, a SUMIF over this same ledger, agrees with our figures on 2,692 of 2,700 item-by-warehouse cells with this item not among the 8 that differ. Importing it instead would mean inventing the warehouse it happened in, which is the one thing not on the table. wh_movements.warehouse_id is NOT NULL, so there is no place to post it to even if we wanted one. The cells stay in wh_import_quarantine in full and the expect block pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk, so a row that changes underneath this decision is refused rather than excluded. DECIDED 2026-12-07 by WoRood, closing the last of the 53 rows in this group."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 6377,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "13-Aug-2026",
+      "1": "Oriana  Printed Cotton",
+      "8": "",
+      "9": "1",
+      "10": "",
+      "12": "Cancelled",
+      "14": ""
+    },
+    "rationale": "Approved individually. A Cancelled line of 1 unit naming an item and no warehouse. It is not a net-zero pair and this rationale does not pretend otherwise: the quantity is real text in the Stock Out column. What makes excluding it right rather than merely necessary is that the sheet itself does not count it -- the Balance column reads 0 on this row -- and the workbook's ' Warehouses Summury' tab, a SUMIF over this same ledger, agrees with our figures on 2,692 of 2,700 item-by-warehouse cells with this item not among the 8 that differ. Importing it instead would mean inventing the warehouse it happened in, which is the one thing not on the table. wh_movements.warehouse_id is NOT NULL, so there is no place to post it to even if we wanted one. The cells stay in wh_import_quarantine in full and the expect block pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk, so a row that changes underneath this decision is refused rather than excluded. DECIDED 2026-12-07 by WoRood, closing the last of the 53 rows in this group."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 21866,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "29-Sep-2026",
+      "1": "Rosee Pastel Square Silk",
+      "8": "",
+      "9": "1",
+      "10": "",
+      "12": "",
+      "14": ""
+    },
+    "rationale": "Approved individually. One leg of a two-row movement typed on a single date for a single item -- rows 21866 and 21867, 1 out on one and 1 in on the other -- with neither leg naming a warehouse. The pair nets to zero, so excluding both changes no stock figure anywhere, and the sheet's own Balance column reads 0 on both. Importing it would mean inventing the two places the stock moved between; wh_movements.warehouse_id is NOT NULL and there is nothing here to fill it with. Verified against the workbook's ' Warehouses Summury' tab, a SUMIF over this same ledger, which agrees on 2,692 of 2,700 item-by-warehouse cells with this item not among the 8 that differ. Both legs' cells stay in wh_import_quarantine in full, so the movement is recoverable from the evidence if the two warehouses are ever established -- an exclusion here is a decision not to guess, not a deletion. The expect block pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk. DECIDED 2026-12-07 by WoRood, closing the last of the 53 rows in this group."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 21867,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "29-Sep-2026",
+      "1": "Rosee Pastel Square Silk",
+      "8": "1",
+      "9": "",
+      "10": "",
+      "12": "",
+      "14": ""
+    },
+    "rationale": "Approved individually. One leg of a two-row movement typed on a single date for a single item -- rows 21866 and 21867, 1 out on one and 1 in on the other -- with neither leg naming a warehouse. The pair nets to zero, so excluding both changes no stock figure anywhere, and the sheet's own Balance column reads 0 on both. Importing it would mean inventing the two places the stock moved between; wh_movements.warehouse_id is NOT NULL and there is nothing here to fill it with. Verified against the workbook's ' Warehouses Summury' tab, a SUMIF over this same ledger, which agrees on 2,692 of 2,700 item-by-warehouse cells with this item not among the 8 that differ. Both legs' cells stay in wh_import_quarantine in full, so the movement is recoverable from the evidence if the two warehouses are ever established -- an exclusion here is a decision not to guess, not a deletion. The expect block pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk. DECIDED 2026-12-07 by WoRood, closing the last of the 53 rows in this group."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 21868,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "29-Sep-2026",
+      "1": "Leopardess Printed Cotton",
+      "8": "",
+      "9": "3",
+      "10": "",
+      "12": "",
+      "14": ""
+    },
+    "rationale": "Approved individually. One leg of a two-row movement typed on a single date for a single item -- rows 21868 and 21869, 3 out on one and 3 in on the other -- with neither leg naming a warehouse. The pair nets to zero, so excluding both changes no stock figure anywhere, and the sheet's own Balance column reads 0 on both. Importing it would mean inventing the two places the stock moved between; wh_movements.warehouse_id is NOT NULL and there is nothing here to fill it with. Verified against the workbook's ' Warehouses Summury' tab, a SUMIF over this same ledger, which agrees on 2,692 of 2,700 item-by-warehouse cells with this item not among the 8 that differ. Both legs' cells stay in wh_import_quarantine in full, so the movement is recoverable from the evidence if the two warehouses are ever established -- an exclusion here is a decision not to guess, not a deletion. The expect block pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk. DECIDED 2026-12-07 by WoRood, closing the last of the 53 rows in this group."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 21869,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "29-Sep-2026",
+      "1": "Leopardess Printed Cotton",
+      "8": "3",
+      "9": "",
+      "10": "",
+      "12": "",
+      "14": ""
+    },
+    "rationale": "Approved individually. One leg of a two-row movement typed on a single date for a single item -- rows 21868 and 21869, 3 out on one and 3 in on the other -- with neither leg naming a warehouse. The pair nets to zero, so excluding both changes no stock figure anywhere, and the sheet's own Balance column reads 0 on both. Importing it would mean inventing the two places the stock moved between; wh_movements.warehouse_id is NOT NULL and there is nothing here to fill it with. Verified against the workbook's ' Warehouses Summury' tab, a SUMIF over this same ledger, which agrees on 2,692 of 2,700 item-by-warehouse cells with this item not among the 8 that differ. Both legs' cells stay in wh_import_quarantine in full, so the movement is recoverable from the evidence if the two warehouses are ever established -- an exclusion here is a decision not to guess, not a deletion. The expect block pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk. DECIDED 2026-12-07 by WoRood, closing the last of the 53 rows in this group."
   }
 ]
