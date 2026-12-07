@@ -275,7 +275,18 @@ mapfile -t all_releases < <(find "$RELEASES_DIR" -maxdepth 1 -mindepth 1 -type d
 kept=0
 for dir in "${all_releases[@]}"; do
   if [[ "$dir" == "$(readlink -f "$CURRENT_LINK")" ]] || (( kept < KEEP_RELEASES )); then
-    (( kept++ ))
+    # `kept=$((...))` and not `(( kept++ ))`.
+    #
+    # An arithmetic command's exit status is the truth value of what it
+    # evaluated to, and post-increment evaluates to the value BEFORE the
+    # increment. On the first directory that is 0, so `(( kept++ ))` returned
+    # 1, and `set -Eeuo pipefail` at the top of this file turned that into an
+    # abort -- every deploy died right here, after the symlink swap and after
+    # the health gate, printing nothing but the section heading. The releases
+    # themselves were fine and the pruning never ran once, which is how
+    # eleven of them came to be on disk with KEEP_RELEASES=5, and why
+    # release.sh exited 1 on a release that had in fact succeeded.
+    kept=$((kept + 1))
     continue
   fi
   rm -rf "$dir"
