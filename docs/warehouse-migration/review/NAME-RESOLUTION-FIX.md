@@ -353,6 +353,96 @@ in `wh_import_quarantine` exactly as they are now.
 
 ---
 
+## 4b. The six `Rolls Inventory` rows of 7 December
+
+The production extract ran at 15:50Z on 7 December and picked up six rows at
+the foot of `Rolls Inventory` that the 14:16Z rehearsal did not have. They
+are the only rows on that tab with a blank `Tr. Kind`, in 896 rows of
+history.
+
+| Rows | What they are | Decision |
+|---|---|---|
+| 901-905 | A date and nothing else | `STRUCTURAL_ROW`, one per row |
+| 900 | Names a real roll, carries no transaction | `DEFER` |
+
+**Rows 901-905.** Every column a person fills is empty; the only other cells
+carrying anything are computed — Balance 0, TOTAL IN 0, TOTAL OUT 0, Month
+12, Week 50. They were staged because `tabs-to-extract` gives this tab probe
+column 0, the date, and `classify()` calls a row data the moment the probe is
+filled. Row 899, which has no date either, was classed blank and skipped, and
+it is the only gap in rows 3 to 905.
+
+**Row 900** names `Espresso Plain Bamboo Roll` — code `82AC10`, 801 metres on
+hand across cartons 61, 62, 64 and 65 — and carries no transaction. The kind
+cannot be established from the workbook:
+
+- a `New Job Order` is affirmatively unsupported: all 374 issue rows name a
+  WS serial, the newest job order anywhere in `Workshop` is WS0439 dated
+  2-Dec-2026, and none exists for `82AC10` after WS0261 on 24-Jun-2026;
+- a `Receiving` is unsupported too: all 522 receipts carry a carton number
+  and metres in, and this row has neither;
+- `Rolls Summury` row 53 still reads 801, exactly 1,807 received minus 1,006
+  issued, so the workbook's own summary gives the row no weight;
+- `7-December-2026` appears nowhere else in the workbook.
+
+So it is parked `DEFER`, which deliberately does **not** close the
+reconciliation gate. Guessing between a receipt and an issue would be
+inventing a fabric movement. Nothing moves in the meantime: the row is parked
+before both transform branches, columns E and F hold no quantity, and the
+rolls transform writes neither `wh_movements` nor `wh_balances`.
+
+The `expect` blocks pin the item name, carton, both metre columns and the
+kind. They do **not** pin the date: on these rows it may be computed rather
+than typed, and pinning a value the sheet can change on its own would make
+the decision refuse for the wrong reason.
+
+### A second defect the six rows exposed
+
+`reconcile.ts` counts, per domain table, `staged = loaded + quarantined`. For
+`wh_rolls` the staged side is filtered to `cells->>8 = 'Receiving'` — only a
+receipt was ever going to become a roll — while the parked side counted every
+quarantined row on the tab. A row with no `Tr. Kind` is in neither the staged
+set nor the domain, so counting it as parked made the equation short by
+exactly the number of such rows:
+
+```
+[FAIL   ] Row accounting
+            Rolls Inventory -> wh_rolls: 522 staged, 522 loaded, 5 quarantined — -5 unaccounted
+```
+
+That reads as five lost rolls and is nothing of the kind. The workbook had
+never had a nameless row before, so `ROLL_ROW_NO_NAME` had never fired and
+the arithmetic had never been wrong. The parked count now applies the same
+filter as the staged count, and a `Receiving` row that really does go missing
+is still caught — both are asserted in `warehouse-reconcile`.
+
+### The rehearsal
+
+The whole sequence was run against a restore of the 20:55Z production backup
+— the same staged run `99c46ff8…`, `source = production`, the corrected code
+and the approved decisions file:
+
+| | |
+|---|---|
+| names / names-again | 291 MATCH decisions; the step-5 gate reads 0, 0, 291 \| 291, 0 disagreeing targets |
+| ledger | 56,008 attempted, **0 that would not insert**, 56,434 movements, 2,301 balance rows |
+| | the rebuild cleared the 56,062 stale records: quarantine went 56,876 → 868 |
+| transform | 315 job orders, 159 catalogue rows, 522 rolls |
+| serials | every counter already ahead; nothing changed |
+| quarantine | 868 decisions recorded, **867 settled, 1 outstanding** |
+| reconcile | **9 passed, 1 failed** — and the one failure is row 900's `DEFER` |
+
+Everything else the gate asks is green, including the cutover check: 56,434
+movements, net 40,473, the projection agreeing with the ledger at every place
+and every movement matching the quantities in the cell it was read from; 138
+fabrics to the centimetre; 1,536 staged rows across 11 tabs all accounted
+for.
+
+**So the production backfill is held on one row.** Until somebody says what
+row 900 is, `reconcile` ends NOT READY by design.
+
+---
+
 ## 5. Testing
 
 New suite `apps/api/test/warehouse-name-resolution.test.ts`, which documents
