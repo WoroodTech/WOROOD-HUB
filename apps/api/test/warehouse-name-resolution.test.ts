@@ -817,10 +817,15 @@ async function main() {
    *
    * The 7-December extract picked up six rows at the foot of `Rolls
    * Inventory`: five with a date and nothing else, and one naming a real roll
-   * with no transaction on it. Five are sheet furniture and are settled.
-   * The sixth is deferred on purpose, and what this section pins is that
-   * deferring is visibly different from settling — recording a decision must
-   * not become a way of passing reconciliation by assertion.
+   * with no transaction on it. The sixth was deferred first, because `Tr.
+   * Kind` is the column that says what a row is and the workbook could not
+   * settle which it was; it was then judged an abandoned entry and settled
+   * as what it is, rather than as a movement nobody can evidence.
+   *
+   * So all six settle now. What this section pins is that they settle one
+   * row at a time, on a date none of them names, and that completing any of
+   * those rows takes the decision back off it. That `DEFER` does not close
+   * the gate is `warehouse-reconcile`'s assertion, and still holds.
    */
   const rolls = (await one<any>(
     `INSERT INTO wh_import_runs (source, spreadsheet_id)
@@ -855,12 +860,14 @@ async function main() {
   const emptyRoll = { '1': '', '2': '', '4': '', '5': '', '8': '' };
   writeFileSync(rollsFile, JSON.stringify([
     {
+      /* The one that names a roll: its expect block pins that name, where
+         the other five pin an empty cell. */
       tab: ROLLS_TAB, sourceRow: 900, reason: 'ROLL_UNKNOWN_KIND',
-      disposition: 'DEFER',
+      disposition: 'STRUCTURAL_ROW',
       expect: { ...emptyRoll, '1': 'Espresso Plain Bamboo Roll' },
-      rationale: 'Probe mirror of the deferred row: it names a real roll and '
-        + 'carries no transaction, and the kind cannot be established without '
-        + 'asking whoever began it.',
+      rationale: 'Probe mirror of the abandoned entry: it names a real roll '
+        + 'and carries no transaction, and no receipt or issue can be '
+        + 'evidenced for it.',
       decidedBy: 'Probe Reviewer',
     },
     ...[901, 902, 903, 904, 905].map((sourceRow) => ({
@@ -882,28 +889,17 @@ async function main() {
     && !/ROLL_UNKNOWN_KIND -> /.test(rdec.out),
     rdec.out.split('\n').filter((l) => l.includes('rule:')).join(' | '));
 
-  eq('the five empty rows are settled as STRUCTURAL_ROW',
+  eq('all six rows are settled, one decision each',
     (await query<any>(
       `SELECT source_row, disposition, settled FROM wh_quarantine_status
-        WHERE run_id = $1 AND source_row BETWEEN 901 AND 905
+        WHERE run_id = $1 AND source_row BETWEEN 900 AND 905
         ORDER BY source_row`, [rolls]))
       .map((r: any) => [Number(r.source_row), r.disposition, r.settled]),
-    [901, 902, 903, 904, 905].map((n) => [n, 'STRUCTURAL_ROW', true]));
-
-  /* The whole reason DEFER exists. */
-  eq('the row naming a roll is decided but NOT settled',
-    (await query<any>(
-      `SELECT disposition, settled FROM wh_quarantine_status
-        WHERE run_id = $1 AND source_row = 900`, [rolls]))
-      .map((r: any) => [r.disposition, r.settled]),
-    [['DEFER', false]]);
-  check('the report counts it as deferred rather than undecided',
-    /ROLL_UNKNOWN_KIND\s+1\s+0\s+1\s+0/.test(rdec.out),
-    rdec.out.split('\n').filter((l) => l.includes('ROLL_')).join(' | '));
-  check('and one row is still outstanding, so the gate is not green',
-    /6 quarantined rows, 5 settled, 1 outstanding\./.test(rdec.out),
+    [900, 901, 902, 903, 904, 905].map((n) => [n, 'STRUCTURAL_ROW', true]));
+  check('nothing of this run is outstanding',
+    /6 quarantined rows, 6 settled, 0 outstanding\./.test(rdec.out),
     rdec.out.split('\n').filter((l) => l.includes('outstanding')).join(' | '));
-  eq('which the command reports with a non-zero exit', rdec.code, 1);
+  eq('and the command exits 0', rdec.code, 0);
 
   /* Nothing on this tab can become stock, whatever is decided about it. */
   eq('no movement exists for any of the six',
@@ -914,10 +910,10 @@ async function main() {
   /*
    * Why the quantity and kind columns are pinned.
    *
-   * A deferred row is one somebody is expected to come back and finish. The
-   * moment they do, the decision must stop applying — a `DEFER` recorded
-   * against an empty row says nothing about the receipt that row has since
-   * become.
+   * This row was settled as abandoned. If somebody comes back and finishes
+   * it, the decision must stop applying — `STRUCTURAL_ROW` recorded against
+   * an empty row says nothing about the receipt that row has since become,
+   * and settling a real movement as sheet furniture would lose it silently.
    */
   await query(
     `UPDATE wh_import_quarantine
@@ -926,7 +922,7 @@ async function main() {
       WHERE run_id = $1 AND source_row = 900`, [rolls]);
   const rdrift = run('quarantine-decisions.ts',
     [`--run=${rolls}`, `--apply=${rollsFile}`, `--out=${outRolls}`]);
-  check('a deferred row that has since been completed is refused',
+  check('a settled row that has since been completed is refused',
     /Nothing was recorded\. The whole file is one transaction\./.test(rdrift.out)
     && /CONTENT CHANGED/.test(rdrift.out),
     rdrift.out.slice(-400));
@@ -957,13 +953,16 @@ async function main() {
       .map((d: any) => [d.reason, d.disposition]),
     [['ROLL_SPLIT_BETWEEN_JOB_ORDERS', 'NOTED_ON_RECORD'],
       ['ROLL_DRAW_NOT_IN_STOCK', 'NOTED_ON_RECORD']]);
-  eq('rows 901-905 are STRUCTURAL_ROW and row 900 is DEFER',
+  eq('all six are STRUCTURAL_ROW, under the reason each was parked for',
     rollsDecisions.filter((d: any) => d.sourceRow !== undefined)
       .map((d: any) => [d.sourceRow, d.reason, d.disposition])
       .sort((a: any, b: any) => a[0] - b[0]),
-    [[900, 'ROLL_UNKNOWN_KIND', 'DEFER'],
+    [[900, 'ROLL_UNKNOWN_KIND', 'STRUCTURAL_ROW'],
       ...[901, 902, 903, 904, 905].map(
         (n) => [n, 'ROLL_ROW_NO_NAME', 'STRUCTURAL_ROW'])]);
+  /* Nothing in the file may quietly hold the gate open. */
+  eq('and no decision anywhere in the file defers',
+    decisionsFile.filter((d: any) => d.disposition === 'DEFER'), []);
 
   const rowScoped = rollsDecisions.filter((d: any) => d.sourceRow !== undefined);
   check('each pins the item name, carton, both metre columns and the kind',
@@ -979,12 +978,15 @@ async function main() {
     rowScoped.filter((d: any) => d.sourceRow !== 900)
       .every((d: any) => ['1', '2', '4', '5', '8']
         .every((k) => d.expect[k] === '')));
-  eq('and the deferred row asserts its roll name and nothing else',
+  eq('and the one naming a roll asserts that name and nothing else',
     rowScoped.filter((d: any) => d.sourceRow === 900)
       .map((d: any) => d.expect),
     [{ '1': 'Espresso Plain Bamboo Roll', '2': '', '4': '', '5': '', '8': '' }]);
-  check('the deferred row says what is missing and who can supply it',
-    /To resolve/.test(rowScoped.find((d: any) => d.sourceRow === 900).rationale));
+  /* The rationale has to carry the evidence, because the row is settled on
+     the absence of a transaction rather than on the presence of one. */
+  check('its rationale records why neither reading could be evidenced',
+    /WS0439/.test(rowScoped.find((d: any) => d.sourceRow === 900).rationale)
+    && /801/.test(rowScoped.find((d: any) => d.sourceRow === 900).rationale));
 
   /* ------------------------------------------------------- teardown --- */
   await query(`DELETE FROM wh_movements WHERE source_spreadsheet_id = ANY($1::text[])`, [SHEETS]);

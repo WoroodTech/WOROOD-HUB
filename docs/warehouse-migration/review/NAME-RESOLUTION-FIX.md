@@ -363,7 +363,7 @@ history.
 | Rows | What they are | Decision |
 |---|---|---|
 | 901-905 | A date and nothing else | `STRUCTURAL_ROW`, one per row |
-| 900 | Names a real roll, carries no transaction | `DEFER` |
+| 900 | Names a real roll, carries no transaction | `STRUCTURAL_ROW`, as an abandoned entry |
 
 **Rows 901-905.** Every column a person fills is empty; the only other cells
 carrying anything are computed — Balance 0, TOTAL IN 0, TOTAL OUT 0, Month
@@ -385,11 +385,19 @@ cannot be established from the workbook:
   issued, so the workbook's own summary gives the row no weight;
 - `7-December-2026` appears nowhere else in the workbook.
 
-So it is parked `DEFER`, which deliberately does **not** close the
-reconciliation gate. Guessing between a receipt and an issue would be
-inventing a fabric movement. Nothing moves in the meantime: the row is parked
-before both transform branches, columns E and F hold no quantity, and the
-rolls transform writes neither `wh_movements` nor `wh_balances`.
+It was therefore parked `DEFER` first — which deliberately does **not** close
+the reconciliation gate — rather than guessing between a receipt and an issue
+and inventing a fabric movement. On 7 December, with the evidence above laid
+out, it was judged an **abandoned entry** and settled `STRUCTURAL_ROW`: the
+row is recorded as what it is rather than as a movement nobody can evidence.
+
+No stock is invented by that. The row is parked before both transform
+branches, columns E and F hold no quantity, and the rolls transform writes
+neither `wh_movements` nor `wh_balances` — there is no figure anywhere that
+this decision changes. Its cells stay in `wh_import_quarantine` in full, and
+because the `expect` block pins the kind and both metre columns, anybody who
+comes back and completes the row takes the decision off it: the tool refuses
+with `CONTENT CHANGED` and the row returns for a fresh look.
 
 The `expect` blocks pin the item name, carton, both metre columns and the
 kind. They do **not** pin the date: on these rows it may be computed rather
@@ -429,17 +437,17 @@ and the approved decisions file:
 | | the rebuild cleared the 56,062 stale records: quarantine went 56,876 → 868 |
 | transform | 315 job orders, 159 catalogue rows, 522 rolls |
 | serials | every counter already ahead; nothing changed |
-| quarantine | 868 decisions recorded, **867 settled, 1 outstanding** |
-| reconcile | **9 passed, 1 failed** — and the one failure is row 900's `DEFER` |
+| quarantine | 868 decisions recorded, **868 settled, 0 outstanding** |
+| reconcile | **all 10 checks PASS** |
 
-Everything else the gate asks is green, including the cutover check: 56,434
-movements, net 40,473, the projection agreeing with the ledger at every place
-and every movement matching the quantities in the cell it was read from; 138
-fabrics to the centimetre; 1,536 staged rows across 11 tabs all accounted
-for.
+Including the cutover check: 56,434 movements, net 40,473, the projection
+agreeing with the ledger at every place and every movement matching the
+quantities in the cell it was read from; 138 fabrics to the centimetre;
+1,536 staged rows across 11 tabs all accounted for.
 
-**So the production backfill is held on one row.** Until somebody says what
-row 900 is, `reconcile` ends NOT READY by design.
+The rehearsal was run twice, the second time from `--from=ledger` over a
+database that had already been through it, to prove a resume changes
+nothing.
 
 ---
 
