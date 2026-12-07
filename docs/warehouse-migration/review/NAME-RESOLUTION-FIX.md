@@ -226,15 +226,59 @@ preserved and zero movements imported. **After the fix they will stop being
 unresolved** — `Frappe Innercap Bamboo` is decided `MATCH` — and will instead
 fall out at the warehouse check as `NO_WAREHOUSE`.
 
-That is the correct destination. The approved decision in
-`quarantine-decisions.real-workbook.json` is a rule covering
-`Scarves Inventory / NO_WAREHOUSE`, disposition `EXCLUDE`, with the 147-unit
-pair named explicitly in its rationale and the reason it is excluded rather
-than imported recorded in full. The rule was never premature in substance; it
-was simply waiting for rows to reach the reason it governs.
+### Where the approved disposition actually lives
 
-So the exclusion is preserved, the audit record is preserved, and both rows'
-cells stay in `wh_import_quarantine` exactly as they are now.
+Worth being exact about, because an earlier draft of this report was not.
+`wh_quarantine_decisions` holds **zero rows** on production today. The
+approved disposition is not in the database at all. It is in the repository,
+in `review/quarantine-decisions.real-workbook.json`, and it takes **rule
+form** — no `sourceRow`:
+
+```json
+{ "tab": "Scarves Inventory", "reason": "NO_WAREHOUSE",
+  "disposition": "EXCLUDE", "rationale": "…", "decidedBy": "…" }
+```
+
+Rows 50972 and 50973 appear in that file only inside the rationale prose.
+Nothing keys on them directly. The keys that will identify the decision are
+produced at apply time: `quarantine-decisions.ts` expands a rule to one row
+per quarantined row matching its tab and reason, giving
+`('Scarves Inventory', 50972, 'NO_WAREHOUSE')` and
+`('Scarves Inventory', 50973, 'NO_WAREHOUSE')`.
+
+Verified read-only on 7 December: the server's copy of that file is
+byte-identical to the repository's, `sha256
+acb3a1e2…5ed4`.
+
+### Why the ordering is load-bearing
+
+The rule's reason is `NO_WAREHOUSE`, which is precisely the reason the
+corrected resolver gives these rows. But today they are
+`ITEM_NAME_UNRESOLVED`, so the rule matches **nothing** — and in
+`quarantine-decisions.ts` a rule that matches no row is a hard failure that
+aborts the entire file in one transaction, recording none of the seven
+entries. That is why `wh_quarantine_decisions` is empty, and it is a second,
+independent reason the backfill was right to stop where it did.
+
+So the sequence matters and is not interchangeable: the ledger step must
+reach `NO_WAREHOUSE` and rebuild the quarantine **before** the `quarantine`
+step applies the file. `backfill.ts` already orders them that way.
+
+### Demonstrated, not asserted
+
+Section E of the test suite runs that exact sequence in an isolated database,
+on production's own row numbers, with the real `quarantine-decisions.ts` and
+a rule in the real form: both rows move to `NO_WAREHOUSE`, the rule expands
+over them, `wh_quarantine_status` reads `EXCLUDE` rather than null for both,
+no movement is created for either leg, and both keep their 147 units as
+evidence with the rationale beside them. It also carries a structural row
+with a row-level decision and an `expect` content check, mirroring the real
+file's `NO_PROBE_VALUE / 56381` entry, to prove the ledger's rebuild leaves
+another step's record — and the decision resting on it — intact.
+
+So the exclusion is preserved, the audit record is recoverable from the file
+that has always held it, and both rows' cells stay in `wh_import_quarantine`
+exactly as they are now.
 
 ---
 
@@ -255,8 +299,10 @@ both defects in its header and stages its own fixture.
   imports and its stale record is gone, while the row that genuinely cannot
   import stays quarantined with its cells. Another run's records, another
   tab's records and another step's reason on the same source row all survive.
-  The approved `EXCLUDE` disposition still reaches its row through
+  An `EXCLUDE` disposition already recorded still reaches its row through
   `wh_quarantine_status`. A third pass changes nothing and duplicates nothing.
+- **E.** The approved 147-unit exclusion end to end, through the real
+  `quarantine-decisions.ts` and the real rule form — see §4.
 
 Every defect is provably caught, not merely covered:
 
@@ -314,7 +360,7 @@ is asserted by the new suite, not assumed.
 | 4 | Re-run `--only=names`, then `--only=names-again`, with `--run=99c46ff8…` | `wh_item_name_map` |
 | 5 | **Gate:** the row-for-row comparison above must return 0, 0 and 291 \| 291. Any difference, stop. | — |
 | 6 | Re-run `--from=ledger` with the same run id — the quarantine rebuild happens inside it | `wh_movements`, `wh_balances`, `wh_import_quarantine` |
-| 7 | Remaining steps: transform, serials, quarantine decisions, reconcile | as documented |
+| 7 | Remaining steps: transform, serials, quarantine decisions, reconcile — in that order, because the `NO_WAREHOUSE` rule can only match once step 6 has rebuilt the quarantine | `wh_quarantine_decisions` |
 | 8 | Reconciliation gate must pass with no undecided quarantine | — |
 
 Switches stay disabled throughout. Reads and writes continue through Google

@@ -45,6 +45,9 @@
  * **This writes to wh_movements.** Scratch database only.
  */
 import { execFileSync } from 'node:child_process';
+import { writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { query, one, closeDb } from '../src/common/db';
 
 let pass = 0, fail = 0;
@@ -63,6 +66,9 @@ const SHEET = 'name-resolution-test-sheet';
    does to the records the first one left — which cannot be observed on a run
    another section has already rebuilt. */
 const SHEET2 = 'name-resolution-rebuild-sheet';
+/* Section E stages production's own row numbers, 50972 and 50973, so it needs
+   a run nothing else has touched. */
+const SHEET3 = 'name-resolution-innercap-sheet';
 const TAB = 'Scarves Inventory';
 
 function run(script: string, args: string[]) {
@@ -111,7 +117,7 @@ async function main() {
   console.log(`\nwarehouse-name-resolution   database ${db}`);
 
   /* ------------------------------------------------------- fixture ---- */
-  const SHEETS = [SHEET, SHEET2];
+  const SHEETS = [SHEET, SHEET2, SHEET3];
   await query(`DELETE FROM wh_movements WHERE source_spreadsheet_id = ANY($1::text[])`, [SHEETS]);
   await query(`DELETE FROM wh_import_quarantine WHERE run_id IN
                  (SELECT id FROM wh_import_runs WHERE spreadsheet_id = ANY($1::text[]))`, [SHEETS]);
@@ -430,6 +436,148 @@ async function main() {
          SELECT tab, source_row, reason FROM wh_import_quarantine
           WHERE run_id = $1 GROUP BY 1,2,3 HAVING count(*) > 1) d`,
       [rebuild]))!.n, 0);
+
+  /* ============================================================ E ===== */
+  section('E. The 147-unit Innercap exclusion, end to end');
+
+  /*
+   * The production sequence, not a stand-in for it.
+   *
+   * Section D proved a decision already in `wh_quarantine_decisions` survives
+   * the rebuild. That is not how production gets there. On production that
+   * table is empty: the approved disposition lives in
+   * `review/quarantine-decisions.real-workbook.json` as a *rule* — tab
+   * `Scarves Inventory`, reason `NO_WAREHOUSE`, disposition `EXCLUDE`, no
+   * `sourceRow` — and `quarantine-decisions.ts` expands it to one row per
+   * matching quarantined row when the backfill's `quarantine` step runs,
+   * after the ledger.
+   *
+   * Which makes the order load-bearing in a way worth proving rather than
+   * asserting. Today those two rows are quarantined ITEM_NAME_UNRESOLVED,
+   * so the rule matches nothing — and a rule matching nothing is a hard
+   * failure in that tool that aborts the whole file in one transaction. The
+   * rows have to reach `NO_WAREHOUSE` first, which is what the corrected
+   * resolver plus the rebuild do.
+   *
+   * So this runs the real tool over the real rule form, on the real row
+   * numbers, and asks the question the reconciliation gate asks.
+   */
+  const innercap = (await one<any>(
+    `INSERT INTO wh_import_runs (source, spreadsheet_id)
+     VALUES ('production', $1) RETURNING id`, [SHEET3]))!.id;
+
+  await query(
+    `INSERT INTO wh_import_rows (run_id, tab, source_row, cells)
+     VALUES ($1,$2,1,$3::jsonb), ($1,$2,50972,$4::jsonb), ($1,$2,50973,$5::jsonb)`,
+    [innercap, TAB,
+      JSON.stringify(header()),
+      /* The pair exactly as production holds it: 147 out, 147 in, one date,
+         one item, Transfer, and neither leg naming a warehouse. */
+      JSON.stringify(row('11 Nov 2026', 'Probe Unskued Item', '', '147', '', '', 'Transfer')),
+      JSON.stringify(row('11 Nov 2026', 'Probe Unskued Item', '147', '', '', '', 'Transfer'))]);
+
+  /* An extract-owned record with a row-level decision against it, mirroring
+     the real file's NO_PROBE_VALUE / 56381 entry. The ledger rebuild must
+     leave it alone or that decision stops matching. */
+  await query(
+    `INSERT INTO wh_import_quarantine (run_id, tab, source_row, reason, cells)
+     VALUES ($1, $2, 56381, 'NO_PROBE_VALUE', $3::jsonb)`,
+    /* Blank, because that is what a structural row is, and because the
+       decision below asserts column 1 is empty — the content check that turns
+       "row 56381" into "row 56381, and only if it is still that record". */
+    [innercap, TAB, JSON.stringify(new Array(17).fill(''))]);
+
+  const ic = run('backfill-ledger.ts',
+    [`--run=${innercap}`, `--tabs=${TAB}`, '--apply']);
+  check('the ledger ran over the pair', ic.code === 0, ic.out.slice(-400));
+
+  const pair = await query<any>(
+    `SELECT source_row, reason FROM wh_import_quarantine
+      WHERE run_id = $1 AND tab = $2 AND source_row IN (50972, 50973)
+      ORDER BY source_row`, [innercap, TAB]);
+  eq('the corrected resolver moves both rows to NO_WAREHOUSE',
+    pair.map((p: any) => [Number(p.source_row), p.reason]),
+    [[50972, 'NO_WAREHOUSE'], [50973, 'NO_WAREHOUSE']]);
+
+  /* The rule, in the file's own shape. No sourceRow: it is a decision about
+     a kind of row, and it is the reason that identifies it. */
+  const ruleFile = join(tmpdir(), `probe-decisions-${process.pid}.json`);
+  writeFileSync(ruleFile, JSON.stringify([
+    {
+      tab: TAB, reason: 'NO_WAREHOUSE', disposition: 'EXCLUDE',
+      rationale: 'Probe mirror of the approved rule: a movement needs a place, '
+        + 'and neither leg names one. The pair nets to zero, so excluding it '
+        + 'changes no total. The cells stay for the record.',
+      decidedBy: 'Probe Reviewer',
+    },
+    {
+      tab: TAB, sourceRow: 56381, reason: 'NO_PROBE_VALUE',
+      disposition: 'STRUCTURAL_ROW', expect: { '1': '' },
+      rationale: 'Probe mirror of the structural-row decision.',
+      decidedBy: 'Probe Reviewer',
+    },
+  ]), 'utf8');
+
+  const dec = run('quarantine-decisions.ts',
+    [`--run=${innercap}`, `--apply=${ruleFile}`]);
+  check('the decisions tool recorded the file', dec.code === 0, dec.out.slice(-500));
+  /* The rule expands across every run, by design — a decision outlives the
+     run it was made against, which is why the key is (tab, source_row,
+     reason) and not the quarantine row's id. So this asserts the rule fired
+     and reached 50973, not a total: earlier sections of this file have left
+     NO_WAREHOUSE rows of their own, and on production it will reach every
+     row of the approved 53. */
+  check('and reports the rule expanding as far as row 50973',
+    /NO_WAREHOUSE -> \d+ rows \(\d+\.\.50973\)/.test(dec.out),
+    dec.out.split('\n').filter((l) => l.includes('rule:')).join(' | '));
+
+  eq('both rows carry the approved EXCLUDE disposition',
+    (await query<any>(
+      `SELECT source_row, disposition FROM wh_quarantine_decisions
+        WHERE tab = $1 AND source_row IN (50972, 50973) AND reason = 'NO_WAREHOUSE'
+        ORDER BY source_row`, [TAB]))
+      .map((d: any) => [Number(d.source_row), d.disposition]),
+    [[50972, 'EXCLUDE'], [50973, 'EXCLUDE']]);
+
+  /* The gate's own view: a LEFT JOIN, so an undecided row shows a null. */
+  eq('the gate reads them as EXCLUDE, not undecided',
+    (await query<any>(
+      `SELECT source_row, disposition FROM wh_quarantine_status
+        WHERE run_id = $1 AND tab = $2 AND source_row IN (50972, 50973)
+        ORDER BY source_row`, [innercap, TAB]))
+      .map((d: any) => [Number(d.source_row), d.disposition]),
+    [[50972, 'EXCLUDE'], [50973, 'EXCLUDE']]);
+  eq('and no row of this run is left undecided',
+    (await one<any>(
+      `SELECT count(*)::int n FROM wh_quarantine_status
+        WHERE run_id = $1 AND disposition IS NULL`, [innercap]))!.n, 0);
+
+  eq('the structural row\'s own decision still matches it',
+    (await one<any>(
+      `SELECT disposition FROM wh_quarantine_status
+        WHERE run_id = $1 AND source_row = 56381`, [innercap]))?.disposition,
+    'STRUCTURAL_ROW');
+
+  /* The point of the whole exclusion: the transfer is recorded as a decision,
+     never as stock. */
+  eq('no movement was created for either leg',
+    (await one<any>(
+      `SELECT count(*)::int n FROM wh_movements
+        WHERE source_spreadsheet_id = $1`, [SHEET3]))!.n, 0);
+  eq('and both rows keep their 147 units as evidence',
+    (await query<any>(
+      `SELECT source_row, coalesce(cells->>8,'') AS in_q, coalesce(cells->>9,'') AS out_q
+         FROM wh_import_quarantine
+        WHERE run_id = $1 AND source_row IN (50972, 50973) ORDER BY source_row`,
+      [innercap])).map((q: any) => [Number(q.source_row), q.in_q, q.out_q]),
+    [[50972, '', '147'], [50973, '147', '']]);
+  eq('with the rationale readable beside them',
+    (await one<any>(
+      `SELECT count(*)::int n FROM wh_quarantine_decisions
+        WHERE source_row IN (50972, 50973) AND reason = 'NO_WAREHOUSE'
+          AND decided_by = 'Probe Reviewer' AND btrim(rationale) <> ''`))!.n, 2);
+
+  rmSync(ruleFile, { force: true });
 
   /* ------------------------------------------------------- teardown --- */
   await query(`DELETE FROM wh_movements WHERE source_spreadsheet_id = ANY($1::text[])`, [SHEETS]);
