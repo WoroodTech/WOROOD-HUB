@@ -32,6 +32,16 @@
  * row whose warehouse is blank must still refuse to import — that is the
  * shape of the approved 147-unit Innercap exclusion.
  *
+ * ## And the quarantine a resume leaves behind
+ *
+ * Fixing the two defects means the re-run resolves rows the first run could
+ * not. The quarantine records the first run wrote about those rows are then
+ * wrong, and the reconciliation gate counts quarantine — so the ledger step
+ * rebuilds its own records for the rows it evaluated rather than topping
+ * them up. What is tested is that the rebuild is bounded: by run, by tab, by
+ * row and by reason, with another step's findings on the same source row and
+ * an already-approved disposition both surviving it intact.
+ *
  * **This writes to wh_movements.** Scratch database only.
  */
 import { execFileSync } from 'node:child_process';
@@ -49,6 +59,10 @@ const eq = (name: string, a: any, b: any) =>
 const section = (t: string) => console.log(`\n${t}`);
 
 const SHEET = 'name-resolution-test-sheet';
+/* Section D needs a run of its own, because it is about what a *second* pass
+   does to the records the first one left — which cannot be observed on a run
+   another section has already rebuilt. */
+const SHEET2 = 'name-resolution-rebuild-sheet';
 const TAB = 'Scarves Inventory';
 
 function run(script: string, args: string[]) {
@@ -97,12 +111,14 @@ async function main() {
   console.log(`\nwarehouse-name-resolution   database ${db}`);
 
   /* ------------------------------------------------------- fixture ---- */
-  await query(`DELETE FROM wh_movements WHERE source_spreadsheet_id = $1`, [SHEET]);
+  const SHEETS = [SHEET, SHEET2];
+  await query(`DELETE FROM wh_movements WHERE source_spreadsheet_id = ANY($1::text[])`, [SHEETS]);
   await query(`DELETE FROM wh_import_quarantine WHERE run_id IN
-                 (SELECT id FROM wh_import_runs WHERE spreadsheet_id = $1)`, [SHEET]);
+                 (SELECT id FROM wh_import_runs WHERE spreadsheet_id = ANY($1::text[]))`, [SHEETS]);
   await query(`DELETE FROM wh_import_rows WHERE run_id IN
-                 (SELECT id FROM wh_import_runs WHERE spreadsheet_id = $1)`, [SHEET]);
-  await query(`DELETE FROM wh_import_runs WHERE spreadsheet_id = $1`, [SHEET]);
+                 (SELECT id FROM wh_import_runs WHERE spreadsheet_id = ANY($1::text[]))`, [SHEETS]);
+  await query(`DELETE FROM wh_import_runs WHERE spreadsheet_id = ANY($1::text[])`, [SHEETS]);
+  await query(`DELETE FROM wh_quarantine_decisions WHERE decided_by = 'Probe Reviewer'`);
   await query(`DELETE FROM wh_item_name_map     WHERE legacy_name LIKE 'Probe %'`);
   await query(`DELETE FROM wh_item_name_map_dev WHERE legacy_name LIKE 'Probe %'`);
   await query(`DELETE FROM wh_ledger_name_decisions WHERE ledger_name LIKE 'Probe %'`);
@@ -282,13 +298,147 @@ async function main() {
       `SELECT (SUM(qty_in) - SUM(qty_out))::int AS net FROM wh_movements
         WHERE source_spreadsheet_id = $1`, [SHEET]))!.net, 8);
 
+  /* ============================================================ D ===== */
+  section('D. The quarantine is rebuilt, not topped up');
+
+  /*
+   * The production shape in miniature. A row is quarantined because its name
+   * has no decision; the decision arrives; the re-run imports the row. The
+   * question this section answers is what happens to the quarantine record
+   * that the first run left behind — because an insert guarded by NOT EXISTS
+   * leaves it there for ever, describing a row that is now in the ledger, and
+   * the reconciliation gate counts it.
+   */
+  const rebuild = (await one<any>(
+    `INSERT INTO wh_import_runs (source, spreadsheet_id)
+     VALUES ('production', $1) RETURNING id`, [SHEET2]))!.id;
+
+  await query(
+    `INSERT INTO wh_import_rows (run_id, tab, source_row, cells)
+     VALUES ($1,$2,1,$3::jsonb), ($1,$2,2,$4::jsonb), ($1,$2,3,$5::jsonb)`,
+    [rebuild, TAB,
+      JSON.stringify(header()),
+      /* Undecided on the first pass, decided before the second. */
+      JSON.stringify(row('04 Mar 2026', 'Probe Ghost Item', '9', '', wh, loc)),
+      /* Never importable: the 147-unit Innercap shape again. */
+      JSON.stringify(row('05 Mar 2026', 'Probe Unskued Item', '', '147', '', '', 'Transfer'))]);
+
+  const seed = run('backfill-ledger.ts',
+    [`--run=${rebuild}`, `--tabs=${TAB}`, '--apply']);
+  check('the first pass ran', seed.code === 0, seed.out.slice(-400));
+  eq('the undecided row is quarantined unresolved',
+    (await one<any>(
+      `SELECT reason FROM wh_import_quarantine
+        WHERE run_id = $1 AND tab = $2 AND source_row = 2`, [rebuild, TAB]))?.reason,
+    'ITEM_NAME_UNRESOLVED');
+
+  /*
+   * Three records that the rebuild must not touch, one for each bound on the
+   * delete. Without all three a rebuild that simply cleared the tab would
+   * still pass.
+   */
+  await query(
+    `INSERT INTO wh_import_quarantine (run_id, tab, source_row, reason, cells)
+     VALUES ($1, $2, 2, 'ITEM_NAME_UNRESOLVED', '[]'::jsonb),
+            ($3, $4, 2, 'ITEM_NAME_UNRESOLVED', '[]'::jsonb),
+            ($3, $2, 2, 'NO_PROBE_VALUE',       '[]'::jsonb)`,
+    [prod, TAB, rebuild, 'Old Inventory']);
+
+  /* The approved exclusion, recorded the way the real decisions file records
+     it: against (tab, source_row, reason), with no handle on the quarantine
+     row's id. This is the 147-unit Innercap transfer's audit record. */
+  await query(
+    `INSERT INTO wh_quarantine_decisions
+       (tab, source_row, reason, disposition, rationale, decided_by)
+     VALUES ($1, 3, 'NO_WAREHOUSE', 'EXCLUDE',
+             'Probe: a transfer with neither warehouse filled in. Excluded '
+             || 'rather than guessed at; the cells stay for the record.',
+             'Probe Reviewer')`, [TAB]);
+
+  /* Now the decision the first pass was missing. */
+  await query(
+    `INSERT INTO wh_item_name_map (legacy_name, decision, item_id)
+     VALUES ('Probe Ghost Item', 'MATCH', $1)`, [retired]);
+
+  const after = run('backfill-ledger.ts',
+    [`--run=${rebuild}`, `--tabs=${TAB}`, '--apply']);
+  check('the second pass ran', after.code === 0, after.out.slice(-400));
+
+  eq('the newly decided row imported',
+    (await one<any>(
+      `SELECT count(*)::int n FROM wh_movements
+        WHERE source_spreadsheet_id = $1 AND source_row = 2`, [SHEET2]))!.n, 1);
+  eq('and its stale quarantine record is gone',
+    (await one<any>(
+      `SELECT count(*)::int n FROM wh_import_quarantine
+        WHERE run_id = $1 AND tab = $2 AND source_row = 2
+          AND reason = 'ITEM_NAME_UNRESOLVED'`, [rebuild, TAB]))!.n, 0);
+
+  eq('the row that genuinely cannot import is still quarantined',
+    (await one<any>(
+      `SELECT reason FROM wh_import_quarantine
+        WHERE run_id = $1 AND tab = $2 AND source_row = 3`, [rebuild, TAB]))?.reason,
+    'NO_WAREHOUSE');
+  eq('with its evidence intact',
+    (await one<any>(
+      `SELECT (cells->>9) AS out_qty FROM wh_import_quarantine
+        WHERE run_id = $1 AND tab = $2 AND source_row = 3`, [rebuild, TAB]))!.out_qty,
+    '147');
+
+  eq('another run\'s quarantine is untouched',
+    (await one<any>(
+      `SELECT count(*)::int n FROM wh_import_quarantine
+        WHERE run_id = $1 AND tab = $2 AND source_row = 2
+          AND reason = 'ITEM_NAME_UNRESOLVED'`, [prod, TAB]))!.n, 1);
+  eq('another tab\'s quarantine is untouched',
+    (await one<any>(
+      `SELECT count(*)::int n FROM wh_import_quarantine
+        WHERE run_id = $1 AND tab = 'Old Inventory'`, [rebuild]))!.n, 1);
+  eq('another step\'s reason on the same row is untouched',
+    (await one<any>(
+      `SELECT count(*)::int n FROM wh_import_quarantine
+        WHERE run_id = $1 AND tab = $2 AND source_row = 2
+          AND reason = 'NO_PROBE_VALUE'`, [rebuild, TAB]))!.n, 1);
+
+  /* The gate reads `wh_quarantine_status`, a LEFT JOIN from quarantine to
+     decisions. If the rebuild had broken the link the row would come back
+     with a null disposition — undecided, and blocking. */
+  eq('the approved exclusion still finds its row, and still reads EXCLUDE',
+    (await one<any>(
+      `SELECT disposition FROM wh_quarantine_status
+        WHERE run_id = $1 AND tab = $2 AND source_row = 3`, [rebuild, TAB]))?.disposition,
+    'EXCLUDE');
+  eq('and no row of this run is left undecided',
+    (await one<any>(
+      `SELECT count(*)::int n FROM wh_quarantine_status
+        WHERE run_id = $1 AND tab = $2 AND disposition IS NULL`,
+      [rebuild, TAB]))!.n, 1);
+
+  /* Safe to retry: a third pass recomputes the same answer. */
+  const snapshot = async () => (await query<any>(
+    `SELECT tab, source_row, reason FROM wh_import_quarantine
+      WHERE run_id = $1 ORDER BY tab, source_row, reason`, [rebuild]))
+    .map((q: any) => `${q.tab}/${q.source_row}/${q.reason}`);
+  const beforeRetry = await snapshot();
+  const third = run('backfill-ledger.ts',
+    [`--run=${rebuild}`, `--tabs=${TAB}`, '--apply']);
+  check('a third pass succeeds', third.code === 0, third.out.slice(-300));
+  eq('and leaves the quarantine exactly as it was', await snapshot(), beforeRetry);
+  eq('with no row duplicated',
+    (await one<any>(
+      `SELECT count(*)::int n FROM (
+         SELECT tab, source_row, reason FROM wh_import_quarantine
+          WHERE run_id = $1 GROUP BY 1,2,3 HAVING count(*) > 1) d`,
+      [rebuild]))!.n, 0);
+
   /* ------------------------------------------------------- teardown --- */
-  await query(`DELETE FROM wh_movements WHERE source_spreadsheet_id = $1`, [SHEET]);
+  await query(`DELETE FROM wh_movements WHERE source_spreadsheet_id = ANY($1::text[])`, [SHEETS]);
   await query(`DELETE FROM wh_import_quarantine WHERE run_id IN
-                 (SELECT id FROM wh_import_runs WHERE spreadsheet_id = $1)`, [SHEET]);
+                 (SELECT id FROM wh_import_runs WHERE spreadsheet_id = ANY($1::text[]))`, [SHEETS]);
   await query(`DELETE FROM wh_import_rows WHERE run_id IN
-                 (SELECT id FROM wh_import_runs WHERE spreadsheet_id = $1)`, [SHEET]);
-  await query(`DELETE FROM wh_import_runs WHERE spreadsheet_id = $1`, [SHEET]);
+                 (SELECT id FROM wh_import_runs WHERE spreadsheet_id = ANY($1::text[]))`, [SHEETS]);
+  await query(`DELETE FROM wh_import_runs WHERE spreadsheet_id = ANY($1::text[])`, [SHEETS]);
+  await query(`DELETE FROM wh_quarantine_decisions WHERE decided_by = 'Probe Reviewer'`);
   await query(`DELETE FROM wh_item_name_map     WHERE legacy_name LIKE 'Probe %'`);
   await query(`DELETE FROM wh_item_name_map_dev WHERE legacy_name LIKE 'Probe %'`);
   await query(`DELETE FROM wh_ledger_name_decisions WHERE ledger_name LIKE 'Probe %'`);

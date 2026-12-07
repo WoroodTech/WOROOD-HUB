@@ -30,11 +30,11 @@ resolver had already written.
 
 **Consequence: no new business decision is required to finish the backfill.**
 The three equivalences you approved are already embodied in the existing
-decisions. The two code fixes are sufficient on their own.
+decisions. The code fixes are sufficient on their own.
 
 ---
 
-## 2. What the two fixes do
+## 2. What the fixes do
 
 ### Defect A — the decision table was hardcoded
 
@@ -66,6 +66,38 @@ The fix names both dispositions in the join. Both are carried out by the same
 step and both write the ledger name onto the new item as `legacy_item_name`,
 which is the only handle a `CREATE_UNSKUED` item can have, so both resolve the
 same way.
+
+### Defect C — the quarantine could only grow
+
+`backfill-ledger.ts` parked skipped rows with an insert guarded by
+`NOT EXISTS`: idempotent, so a re-run could not stack duplicates, but it could
+never take a row away either. That is harmless only while a re-run skips the
+same rows as the run before it. The moment a re-run resolves something the
+previous one could not — which is exactly what fixing A and B does — the old
+quarantine record stays behind describing a row that is now in `wh_movements`.
+56,061 such records would have survived the recovery, and the reconciliation
+gate counts quarantine, so it would have blocked on rows that no longer had
+anything wrong with them.
+
+The step now rebuilds its own records for the rows it evaluated. The delete is
+bounded four ways, and each bound is load-bearing:
+
+| Bound | Why |
+|---|---|
+| `run_id` | another run's findings are not this run's to discard |
+| `tab` | a tab this invocation did not select is not its business |
+| `source_row` | only rows it evaluated — `--warehouses` can narrow the set |
+| `reason` | only the twelve reasons this step emits, so the extractor's and the transform's records on the same source row survive |
+
+`wh_quarantine_decisions` is keyed by `(tab, source_row, reason)` and holds no
+foreign key into `wh_import_quarantine`, so a decision already taken — the
+`NO_WAREHOUSE` rule covering the 147-unit Innercap transfer among them —
+cannot be orphaned. The record comes back under the same reason carrying the
+same cells, and `wh_quarantine_status` still joins it to its disposition.
+
+Delete and insert run in one transaction, so a failure leaves the previous
+state rather than a half-rebuilt one, and the operation is safe to retry:
+running it again recomputes the same answer from the same rows.
 
 ### Why the rehearsal passed and production did not
 
@@ -113,6 +145,67 @@ names carry the channel's own wording (`Marshamllow Plain Bamboo` →
 live WLPOS catalogue rows, not to the WGS ones, because that is how the
 catalogue itself is structured. Nothing is being merged here.
 
+### 292 and 291 count different things
+
+These two numbers are not a discrepancy of one; they are two populations that
+happen to land one apart. The arithmetic, from production:
+
+```
+coverage JSON  292 = 177 + 114 + 1
+                     177  raw distinct sheet names quarantined ITEM_NAME_UNRESOLVED
+                     114  names quarantined ITEM_EXCLUDED under CREATE_UNSKUED
+                       1  name quarantined ITEM_EXCLUDED under EXCLUDE
+
+decision table 291 = 168 + 114 + 9
+                     168  distinct *normalised* keys for those same 177 names
+                     114  the CREATE_UNSKUED names, which also carry a MATCH
+                       9  names that imported already — the 426 movements
+```
+
+Three distinctions account for the difference:
+
+- **Raw name versus normalised key.** The coverage file lists one entry per
+  distinct sheet string, because that is what a reviewer reads. The decision
+  table is keyed on `legacy_name`, and the resolver looks names up through
+  `norm()` — lowercase, internal whitespace collapsed. The 177 raw names
+  collapse to 168 keys: nine are double-space twins of a name already in the
+  list, such as `Lunara  Printed Cotton` beside `Lunara Printed Cotton`. Both
+  resolve to the same item; neither is lost.
+- **The one EXCLUDE name** is in `wh_ledger_name_decisions`, not in the map,
+  so it is in the coverage file and not in the 291.
+- **The nine already-imported names** are in the map but were never
+  quarantined, so they are in the 291 and not in the coverage file.
+
+`177 − 168 = 9`, and `1 − 9 = −8`, so `292 − 291 = 1`. It is a counting
+distinction, verified against production, not a real mismatch.
+
+### The exact gate for step 5
+
+After the re-run, `wh_item_name_map` must hold **291 rows identical to
+`wh_item_name_map_dev` on `(legacy_name, decision, item_id)`**:
+
+```sql
+-- both must return 0
+SELECT count(*) FROM (
+  SELECT legacy_name, decision, item_id FROM wh_item_name_map
+  EXCEPT SELECT legacy_name, decision, item_id FROM wh_item_name_map_dev) a;
+SELECT count(*) FROM (
+  SELECT legacy_name, decision, item_id FROM wh_item_name_map_dev
+  EXCEPT SELECT legacy_name, decision, item_id FROM wh_item_name_map) b;
+
+-- must return 291 | 291
+SELECT (SELECT count(*) FROM wh_item_name_map)     AS real_table,
+       (SELECT count(*) FROM wh_item_name_map_dev) AS dev_table;
+```
+
+One caveat that changes step 4. The 291 in `_dev` is the result of **both**
+mapping passes — `names` ran before the Items tab contributed its aliases and
+`names-again` after. Those catalogue steps have already run on production and
+their state persists, so a single `--only=names` now should derive the whole
+set; but to match the documented sequence rather than rely on that, step 4
+runs `--only=names` and then `--only=names-again`. The second is a no-op if
+the first was complete, and the gate above is what proves it either way.
+
 ### No conflicting decisions
 
 123 names carry a decision in both `wh_item_name_map_dev` and
@@ -158,12 +251,24 @@ both defects in its header and stages its own fixture.
 - **C.** The blank-warehouse pair quarantines as `NO_WAREHOUSE` with its
   evidence cells intact, a second run imports nothing further, and every
   rebuilt balance equals its ledger.
+- **D.** A row quarantined as unresolved, then decided, then re-run: it
+  imports and its stale record is gone, while the row that genuinely cannot
+  import stays quarantined with its cells. Another run's records, another
+  tab's records and another step's reason on the same source row all survive.
+  The approved `EXCLUDE` disposition still reaches its row through
+  `wh_quarantine_status`. A third pass changes nothing and duplicates nothing.
 
-Both defects are provably caught, not merely covered: reverting the Defect B
-fix produces 5 failures that reproduce the production symptom exactly
-(`ITEM_EXCLUDED`, net 3 instead of 8, `CREATE_RETIRED` still fine); reverting
-the Defect A fix produces 2 failures in which a production run names the dev
-table.
+Every defect is provably caught, not merely covered:
+
+| Reverted | Failures | What they say |
+|---|---:|---|
+| Defect A | 2 | a production run names `wh_item_name_map_dev` |
+| Defect B | 5 | `ITEM_EXCLUDED`, net 3 instead of 8; `CREATE_RETIRED` still fine |
+| Defect C, back to top-up | 2 | the stale record survives; the gate sees an extra undecided row |
+| Defect C, delete too broad | 3 | the other tab, the other step's reason and the approved disposition are all destroyed |
+
+The last row is the one worth noting: a rebuild that simply cleared the tab
+would pass every other assertion in the file.
 
 Full warehouse suite on a freshly migrated database — see §8 for the result.
 `tsc --noEmit` and `npm run build` both exit 0.
@@ -206,46 +311,19 @@ is asserted by the new suite, not assumed.
 | 1 | Merge `fix/warehouse-name-resolution` into `worood-hub` | repo |
 | 2 | Deploy — `deploy/release.sh`, migrations unchanged (79, none new) | server |
 | 3 | Fresh verified backup, immediately before any data step | S3 |
-| 4 | Re-run `--only=names` against the same run id | `wh_item_name_map` |
-| 5 | **Gate:** `wh_item_name_map` must equal `wh_item_name_map_dev` row for row — 291 names, same items. Any difference, stop. | — |
-| 6 | Clear the stale quarantine (see below) | `wh_import_quarantine` |
-| 7 | Re-run `--from=ledger` with the same run id | `wh_movements`, `wh_balances` |
-| 8 | Remaining steps: transform, serials, quarantine decisions, reconcile | as documented |
-| 9 | Reconciliation gate must pass with no undecided quarantine | — |
+| 4 | Re-run `--only=names`, then `--only=names-again`, with `--run=99c46ff8…` | `wh_item_name_map` |
+| 5 | **Gate:** the row-for-row comparison above must return 0, 0 and 291 \| 291. Any difference, stop. | — |
+| 6 | Re-run `--from=ledger` with the same run id — the quarantine rebuild happens inside it | `wh_movements`, `wh_balances`, `wh_import_quarantine` |
+| 7 | Remaining steps: transform, serials, quarantine decisions, reconcile | as documented |
+| 8 | Reconciliation gate must pass with no undecided quarantine | — |
 
 Switches stay disabled throughout. Reads and writes continue through Google
 Sheets. This plan does not touch application cutover.
 
-### The one open question: stale quarantine rows — step 6
-
-`backfill-ledger.ts` parks skipped rows in quarantine idempotently — a re-run
-will not stack duplicates — but it never *removes* a quarantine row whose
-underlying row has since become importable. So after the re-run, the 54,501
-`ITEM_NAME_UNRESOLVED` and 1,560 `ITEM_EXCLUDED` rows would still be sitting in
-`wh_import_quarantine` describing rows that are now in `wh_movements`. The
-reconciliation gate counts quarantine, so it would block, and the quarantine
-would be actively misleading.
-
-`transform.ts` and `transform-qc.ts` both handle this by deleting their own
-tab's quarantine for the run before re-writing it. `backfill-ledger.ts` is the
-odd one out.
-
-Two ways to resolve it, and this is a decision for you:
-
-- **(a) Operational, recommended for this recovery.** A single scoped
-  `DELETE FROM wh_import_quarantine WHERE run_id = '99c46ff8…' AND tab =
-  'Scarves Inventory' AND reason IN ('ITEM_NAME_UNRESOLVED','ITEM_EXCLUDED')`
-  immediately before step 7, inside the backup window. The re-run then re-parks
-  whatever genuinely still cannot be imported, including the `NO_WAREHOUSE`
-  pair. Nothing else is touched; `wh_quarantine_decisions` is empty, and no
-  foreign key points at these rows. Reversible from the step-3 backup.
-- **(b) Code change.** Make `backfill-ledger.ts` delete-then-rebuild its own
-  run/tab quarantine, matching `transform.ts`. Better in the long run — it
-  closes the same trap for every future resume — but it is a third change
-  beyond the two you asked for, so I have not written it.
-
-I would do (a) now and (b) as a separate, reviewed change afterwards. Say if
-you would rather have (b) in this branch instead.
+There is no longer a manual quarantine step. Clearing the stale records is
+part of the ledger step itself (Defect C above), scoped to the run, tab, rows
+and reasons it owns, in the same transaction that writes the new ones. Nothing
+is deleted by hand on production.
 
 ### Rollback
 
@@ -260,5 +338,5 @@ needs no database rollback.
 
 - Nothing is deployed. Nothing on production has been modified in this work —
   every query above was a read-only `SELECT`.
-- The branch is not merged.
-- Steps 3–9 of the recovery plan await your approval.
+- The branch is not pushed and not merged.
+- Every step of the recovery plan awaits your approval.
