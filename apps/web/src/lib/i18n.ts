@@ -52,6 +52,22 @@ export const AR_TEXT: TextTranslation = {
   'In stock': 'في المخزن',
   'Handed over': 'تم التسليم للورشة',
   'At workshop': 'في الورشة',
+  /*
+   * The Real workbook's own two, from `Workshop` column O. 0075.
+   *
+   * The workbook writes `Waiting` in full as "منتظر للدخول في التصنيع" —
+   * waiting to enter manufacturing. That phrase is not here, because this
+   * dictionary is keyed by the English text as it appears on screen and
+   * `Waiting` already has an entry further down, for the account-requests
+   * list. One key cannot hold two meanings: the later entry would win and
+   * the rolls screen would silently get the other screen's wording, which
+   * is how a duplicate key reads at runtime.
+   *
+   * So `Waiting` keeps the general translation it already had — which is
+   * accurate, if less specific than the workbook's — and only `Finishing`,
+   * which collides with nothing, carries the workbook's own phrase.
+   */
+  'Finishing': 'تم التصنيع و منتظر التاج',
   'Workshop said': 'الورشة قالت',
   'Difference': 'الفرق',
   'Recorded': 'المسجّل',

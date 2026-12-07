@@ -11,7 +11,7 @@
  */
 import { Injectable } from '@nestjs/common';
 import { DateTime } from 'luxon';
-import { WarehouseReaderService } from './sheets/warehouse-reader.service';
+import { WarehouseReader } from './read/warehouse-reader';
 import { counts, WAREHOUSE_PURPOSE } from './sheets/tabs';
 import { parseSheetDate } from './sheets/parse-date';
 import { SELLABLE } from './sheets/tabs';
@@ -36,7 +36,7 @@ const LOW_AT = 20;
  */
 @Injectable()
 export class WarehouseDashboardService {
-  constructor(private readonly reader: WarehouseReaderService) {}
+  constructor(private readonly reader: WarehouseReader) {}
 
   /**
    * The four tiles.

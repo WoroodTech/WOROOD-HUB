@@ -1,0 +1,55 @@
+[
+  {
+    "tab": "Workshop",
+    "reason": "WORKSHOP_UNUSED_SERIAL",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Rule, not a row. Workshop rows 317-1015 are 699 consecutive job-order serials, WS0440 to WS1138. Checked cell by cell across all 699 rows: column A holds 699 distinct serials and is the only column with real content. Columns B, D, J, P, Q, R and S are non-blank on every row and hold exactly one distinct value between them - the text '#N/A ()', an unresolved lookup. Column I holds the bare letter 'M' on all 699, a dragged-down unit with no number in front of it. Every other column is empty on every row. There is no product, no fabric group, no date, no status, no roll count, no grade, no delivery - not one business fact in 699 rows other than a number. They are serials the office pre-allocated by dragging the numbering down the sheet. The last real job order is WS0439 at row 316, and the fabric ledger names 307 job orders, every one at or below that row. Nothing is imported and the cells stay in quarantine as the evidence. The numbers themselves are NOT discarded: seed-serials.ts counts the whole column, used and pre-allocated alike, so the application's counter lands on WS1139 and none of these 699 can ever be issued a second time."
+  },
+  {
+    "tab": "Rolls Inventory",
+    "reason": "ROLL_SPLIT_BETWEEN_JOB_ORDERS",
+    "disposition": "NOTED_ON_RECORD",
+    "rationale": "Rule, not a row. Nine cartons in the fabric ledger were cut for two job orders each. The roll is in wh_rolls with its metres, its metres_issued and its status; only wh_rolls.job_order_id is left null, because that column is a single reference - the application issues a roll whole - and naming one of the two job orders would imply the other did not happen. Nothing is missing from the domain: the register reconciles to the ledger to the centimetre for all 137 fabrics, and both job orders are in wh_job_orders with the metres the ledger charged them. The roll's note names them, so the fact is on the operational record and not only in quarantine."
+  },
+  {
+    "tab": "Rolls Inventory",
+    "reason": "ROLL_DRAW_NOT_IN_STOCK",
+    "disposition": "NOTED_ON_RECORD",
+    "rationale": "Rule, not a row. Four draw rows take metres off a fabric before the ledger records the carton they came out of - the receipt was typed after the issue. The transform's second pass charges each draw to the carton that arrives later, and all four settle: fabricStillUnaccounted is 0 on every one, and the register reconciles against the ledger to the centimetre for all 137 fabrics. The draw's job order now travels with its metres onto that carton, so WS0252, WS0253 and WS0255 carry the roll they consumed instead of coming out of the transform with no roll against them at all. Nothing is missing from the domain. The entry records that the two rows are the wrong way round in the sheet, which is a fact about the source worth keeping."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 56381,
+    "reason": "NO_PROBE_VALUE",
+    "expect": {
+      "0": "",
+      "1": "",
+      "8": "",
+      "9": "",
+      "10": "",
+      "11": "",
+      "12": "Transfer",
+      "14": "Moataz"
+    },
+    "disposition": "STRUCTURAL_ROW",
+    "rationale": "A separator inside a transfer block, the shape 0070 was written for. The row carries Tr. Kind = Transfer and Data Entry By = Moataz and nothing else: no date, no item, no warehouse, no quantity. It sits between the OUT block at rows 56378-56380 (three Grey & Black Two-Tone Tweed Coordinated Pants sizes leaving WH-08, 5+5+4) and the IN block at rows 56382-56384 (the same three sizes and the same quantities arriving at WH-02), all dated 12/6/2026 and all imported. The transfer is complete without it. Nothing is imported and the cells stay in quarantine as evidence. This is the only decision here keyed to a row number, and row numbers move when the sheet is edited above them. That is no longer something to remember to re-check: the `expect` block above is applied by quarantine-decisions.ts before the decision is written, and names both what the row must still carry (Tr. Kind = Transfer, Data Entry By = Moataz) and what it must still NOT carry (no date, no item, no quantity in or out, no warehouse, no location) - the blanks being the defining property of a structural row. If any cell has changed, the command refuses the whole file and records nothing, rather than writing this disposition onto whatever movement has shifted into row 56381. A row-keyed decision without an `expect` block is now refused outright."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Rule, not a row. 93 ledger rows carry no item name. Checked cell by cell across all 93: they are identical in every column. Date holds the same dragged value 12/6/2026 on all 93; column H holds 'false'; Balance holds 0; TOTAL IN and TOTAL OUT hold 0; Month holds 12 and Week holds 50, both formulas off the dragged date; and the Group column holds the literal text \"#N/A (Did not find value '' in VLOOKUP evaluation.)\" - the sheet's own formula stating that it was asked to look up an empty item name. Stock In, Stock Out, Warehouse, Location, Tr. Kind, the order references, the patch number, Data Entry By and NOTES are empty on every one. This is the pre-filled block at the foot of a live sheet: rows waiting to be typed into, not movements that happened. A movement with no item moves nothing identifiable and there is no mapping that could ever cover it. Nothing is imported; the cells stay in quarantine as the evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "rationale": "Rule, not a row. 53 ledger rows name an item but no warehouse. A movement needs a place: wh_movements posts against (item, warehouse, location) and there is no place here to post to, so importing one would mean inventing the warehouse it happened in. The decisive evidence that excluding them is right rather than merely necessary is the sheet's own arithmetic: the Balance column reads 0 on all 53. 44 of them carry no quantity in either direction at all - 26 Cancelled, 3 Return, 2 Shortage & Over, 1 Receiving and 12 with no Tr. Kind. The 9 that do carry a quantity are three complete net-zero pairs typed on one date for one item with neither leg's warehouse filled in (rows 21866/21867 Rosee Pastel Square Silk 1 out 1 in; 21868/21869 Leopardess Printed Cotton 3 out 3 in; 50972/50973 Frappe Innercap Bamboo 147 out 147 in, Transfer, entered by Moataz) plus three Cancelled single rows of 1 unit each (3256 and 3258 Althea Printed Cotton, 6377 Oriana Printed Cotton). Because each pair nets to zero and each Cancelled row scores zero, dropping all 53 changes no warehouse total. Verified independently against the workbook's own ' Warehouses Summury' tab, which is SUMIF over this same ledger: 2,692 of 2,700 item-by-warehouse figures agree exactly, and not one of the five items above appears among the 8 that differ - those 8 are all the Innercap merge, where our single item equals the sum of the sheet's two rows. No valid historical movement is lost. DECIDED 2026-12-07 by WoRood, and this closes the only question that was left open in this group. The 147-unit Transfer pair (rows 50972/50973, Frappe Innercap Bamboo, entered by Moataz) is the largest quantity here and was put forward for a business decision because it could have been imported as a pair under IMPORT_AS if the two warehouses were known. They are not known. WoRood confirmed the exclusion rather than supply them, on the explicit instruction not to invent warehouse assignments, so the disposition stays EXCLUDE for all 53 rows including this pair. What is given up by that is the record that the transfer happened and which two places it moved between; what is not given up is any stock figure, because the pair nets to zero and the sheet's own Balance column reads 0 on both legs. The cells of both rows stay in wh_import_quarantine in full, so the movement is recoverable from the evidence if the two warehouses are ever established - an exclusion here is a decision not to guess, not a deletion."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "reason": "ITEM_EXCLUDED",
+    "disposition": "EXCLUDE",
+    "rationale": "Rule, not a row. One ledger row names an item already decided EXCLUDE in the ledger name mapping: 'Worood Gift Package Bag', which is packaging rather than stock the business sells or counts. The exclusion was decided once, against the item, and this row is that decision reaching the ledger. It is recorded here so the row is accounted for at the gate rather than being a number in a report. Nothing is imported; the cells stay in quarantine."
+  }
+]

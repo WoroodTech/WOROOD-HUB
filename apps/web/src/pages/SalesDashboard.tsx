@@ -41,6 +41,9 @@ export function SalesDashboard() {
   const comparing = range === 'compare';
   const { status: rtStatus } = useRealtime();
 
+  const scope = comparing ? `compare:${primary}:${against}` : range;
+
+
   const { data, isPending, error, refetch, isFetching } = useQuery({
     queryKey: qk.dashboardData(key, comparing ? `compare:${primary}:${against}` : range),
     queryFn: () => api<DashboardDataResponse>(
@@ -228,7 +231,7 @@ export function SalesDashboard() {
           const placement = dashboard.widgets.find((w) => w.widgetKey === envelope.widgetKey);
           return (
             <WidgetCard
-              key={`${envelope.widgetKey}-${i}`}
+              key={`${scope}-${envelope.widgetKey}-${i}`}
               envelope={envelope}
               width={placement?.width ?? 4}
               slot={i}

@@ -45,3 +45,42 @@ temp/
 
 # Runtime
 *.pid
+# Warehouse migration source data — commercial product, SKU and pricing
+# exports. Kept out of Git and out of every release; placed on the server by
+# hand when the backfill is prepared. `import-skus.ts` takes explicit
+# --files= paths and has no default list, so nothing here is needed to run it.
+/SKUs for Event*
+/products_with_sku*
+/*.csv
+/*.tsv
+docs/warehouse-migration/review/*.csv
+docs/warehouse-migration/review/*.tsv
+apps/api/docs/warehouse-migration/review/*.csv
+apps/api/docs/warehouse-migration/review/*.tsv
+*.xlsx
+
+# Warehouse backfill output — per-run evidence written by
+# `migration/backfill.ts --out=`. Step logs, the Pre-Backfill Report JSON and
+# the review CSVs it regenerates. Produced by a run, belongs with that run on
+# the server, never in the repository. The default when --out is omitted is
+# `backfill-output/` beside the API.
+backfill-output/
+apps/api/backfill-output/
+
+# Rehearsal and scratch output
+*.rehearsal.json
+
+# Credentials, in every shape this repository could meet one.
+#
+# None of these exists in the tree today and none is meant to: the Google
+# service account reaches the server as WAREHOUSE_SA_KEY_B64 in
+# /etc/worood-hub/api.env, and nothing here reads a key file. These patterns
+# are here because the one way a key gets committed is being downloaded into
+# the working directory during an incident and swept up by `git add -A`.
+*.pem
+*.key
+*.p12
+*.pfx
+*service-account*.json
+*credentials*.json
+*-key.json

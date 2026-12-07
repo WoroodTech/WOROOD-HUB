@@ -17,7 +17,13 @@ import { SearchSelect } from '../components/Searchselect';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
 
 interface Label {
-  name: string; code: string; group: string; qr: string; copies: number;
+  name: string;
+  /** The canonical SKU — what the QR encodes and what the label prints. */
+  sku: string;
+  /** @deprecated the Sheet's Item Code, printed small for matching old
+      labels. Empty once every item has a SKU. */
+  code: string;
+  group: string; qr: string; copies: number;
 }
 
 function sheetDate(v: string | number | undefined): string {
@@ -61,8 +67,8 @@ export function WarehouseLabels() {
         <div>
           <h1 className="pagehead__title">QR labels</h1>
           <p className="pagehead__sub">
-            The code on each label is the item&rsquo;s own, so a scan matches
-            the catalogue.
+            Each label carries the item&rsquo;s SKU, so a scan matches the
+            catalogue.
           </p>
         </div>
       </header>
@@ -77,7 +83,8 @@ export function WarehouseLabels() {
                   ls.map((l) => (l.id === line.id ? { ...l, item: v } : l)))}
                 placeholder="Find an item…"
                 options={(items.data ?? []).map((i) => ({
-                  value: i.name, label: i.name, hint: i.code,
+                  value: i.name, label: i.name,
+                  hint: [i.sku, i.code].filter(Boolean).join(' · ') || undefined,
                 }))} />
               <input className="input whline__qty" type="number" min="1" max="200" step="1"
                      value={line.copies}
@@ -172,12 +179,18 @@ function LabelSheet({ labels, paper }: { labels: Label[]; paper: 'label' | 'a4' 
                     scanner cannot find the code at all, and a label printed
                     edge to edge is the commonest reason one will not read. */
                  style={{ padding: `${(4 / qr.size) * 100}%` }}
-                 aria-label={`QR code for ${l.code}`}>
+                 aria-label={`QR code for ${l.sku || l.code}`}>
               <path d={qr.path} fill="currentColor" />
             </svg>
             <div className="qrlabel__text">
-              <strong className="qrlabel__code">{l.code}</strong>
+              <strong className="qrlabel__code">{l.sku || l.code}</strong>
               <span className="qrlabel__name">{l.name}</span>
+              {/* The retired code beneath the SKU, only where the item has
+                  both — so a label printed last year can be matched against
+                  this one by eye. Never encoded. */}
+              {l.sku && l.code ? (
+                <span className="qrlabel__was mono">was {l.code}</span>
+              ) : null}
             </div>
           </div>
         );

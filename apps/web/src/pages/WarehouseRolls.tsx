@@ -643,12 +643,18 @@ function RollsReconciliation() {
    * to All. A number in `Other` is a job order with something unexpected
    * in column O, which is worth seeing rather than silently losing.
    */
-  const KNOWN = ['At workshop', 'Delivered', 'Closed'];
+  /* `Waiting` and `Finishing` are the two the Real workbook writes in Arabic
+     and 0075 added to the vocabulary. Before they had chips of their own the
+     nine job orders in them fell into `Other`, which is the catch working as
+     designed but is not where a planner would look for work not yet started. */
+  const KNOWN = ['Waiting', 'At workshop', 'Finishing', 'Delivered', 'Closed'];
 
   const VIEWS: Array<[string, string, (j: WarehouseJobOrder) => boolean]> = [
     ['all', 'All', () => true],
     ['alerts', 'Alerts', late],
+    ['waiting', 'Waiting', (j) => j.status === 'Waiting'],
     ['workshop', 'At workshop', (j) => j.status === 'At workshop'],
+    ['finishing', 'Finishing', (j) => j.status === 'Finishing'],
     ['delivered', 'Delivered', (j) => j.status === 'Delivered'],
     ['closed', 'Closed', (j) => j.status === 'Closed'],
     ['other', 'Other', (j) => !KNOWN.includes(j.status)],
@@ -2082,7 +2088,8 @@ function ReceivePatch({ batch, job, onClose, onDone }: {
   });
 
   const options: SearchSelectOption[] = (items.data ?? []).map((i) => ({
-    value: i.name, label: i.name, hint: i.code,
+    /* `sku || code` — see WarehouseItems.tsx. */
+    value: i.name, label: i.name, hint: i.sku || i.code,
   }));
 
   const n = (v: string) => Number(v) || 0;

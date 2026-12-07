@@ -14,7 +14,7 @@ import { one, query } from '../../../common/db';
 import {
   WarehouseSheetClient, WarehouseSheetOffError, WarehouseSheetShapeError,
 } from './warehouse-sheet.client';
-import { WarehouseReaderService } from './warehouse-reader.service';
+import { WarehouseReader } from '../read/warehouse-reader';
 import { ITEMS_SHAPE, ITEMS_TAB, TX_SHAPE, TX_TAB } from './tabs';
 
 /** What a queued event writes. */
@@ -43,7 +43,7 @@ export class WarehouseQueueService {
 
   constructor(
     private readonly sheet: WarehouseSheetClient,
-    private readonly reader: WarehouseReaderService,
+    private readonly reader: WarehouseReader,
   ) {}
 
   /**

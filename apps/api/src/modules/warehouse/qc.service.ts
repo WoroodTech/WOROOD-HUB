@@ -25,9 +25,14 @@ import { DateTime } from 'luxon';
 import { Principal } from '../../common/auth';
 import { AuditService } from '../../core/core.module';
 import { WarehouseSheetClient } from './sheets/warehouse-sheet.client';
-import { WarehouseReaderService } from './sheets/warehouse-reader.service';
+import { WarehouseReader } from './read/warehouse-reader';
 import { WarehouseQueueService } from './sheets/warehouse-queue.service';
-import { WarehouseTransactionsService } from './transactions.service';
+import { WarehouseTxWriter } from './write/warehouse-writers';
+import {
+  HandedBackLine, QcAdjustmentInput, QcBatchView, ROWS_PER_CONFIRMED_LINE,
+  assertCountedWasHandedBack, confirmDifference, countedLines, foundComment,
+  requireReasonForDifference, shortageReason,
+} from './write/qc-rules';
 import { AUDIT, AUDIT_TAB, QC, QC_TAB, TX, WAREHOUSE_LOCATIONS } from './sheets/tabs';
 import { sheetDate } from './sheets/parse-date';
 
@@ -59,12 +64,15 @@ export class WarehouseQcService {
 
   constructor(
     private readonly sheet: WarehouseSheetClient,
-    private readonly reader: WarehouseReaderService,
+    private readonly reader: WarehouseReader,
     private readonly queue: WarehouseQueueService,
     private readonly audit: AuditService,
     /* Finding missing pieces puts them back into stock, and stock is
        posted in one place. */
-    private readonly txs: WarehouseTransactionsService,
+    /* The contract, not the Sheets class: this posting has to follow
+       the same switch the controller's does, or stock would land in two
+       different stores on the same day. */
+    private readonly txs: WarehouseTxWriter,
   ) {}
 
   /* ---------------------------------------------------------- reads -- */
@@ -75,7 +83,7 @@ export class WarehouseQcService {
    * `cycle` is which team they are: Worood Quality sees Q.C, Workshop
    * Quality sees W.Q, and everybody else sees both.
    */
-  async batches(cycle: 'Q' | 'W' | 'A' = 'A') {
+  async batches(cycle: 'Q' | 'W' | 'A' = 'A'): Promise<QcBatchView[]> {
     const rows = await this.readTab();
     const out: any[] = [];
 
@@ -92,7 +100,7 @@ export class WarehouseQcService {
     return out.sort((a, b) => b.serial.localeCompare(a.serial));
   }
 
-  async batch(serial: string) {
+  async batch(serial: string): Promise<QcBatchView | null> {
     const rows = await this.readTab();
     const want = serial.trim().toLowerCase();
 
@@ -376,36 +384,33 @@ export class WarehouseQcService {
         `Hand-back ${dto.round} is already ${String(r.status).toLowerCase()}.`);
     }
 
-    const counted = (dto.counted ?? [])
-      .map((c) => ({
-        item: String(c?.item ?? '').trim(),
-        warehouse: String(c?.warehouse ?? '').trim(),
-        location: String(c?.location ?? '').trim(),
-        quantity: whole(c?.quantity, 'The count'),
-      }))
-      .filter((c) => c.item && c.quantity > 0);
+    const counted = countedLines(dto.counted);
 
-    if (!counted.length) {
-      throw new BadRequestException('Nothing was counted — recall it instead.');
-    }
+    /* What quality said it was handing back, in the shape the shared rules
+       compare against. */
+    const handedBack: HandedBackLine[] = (r.lines ?? []).map((l: any) => ({
+      item: String(l?.item ?? ''),
+      warehouse: String(l?.warehouse ?? ''),
+      location: String(l?.location ?? ''),
+      quantity: Number(l?.quantity ?? 0),
+    }));
 
     /* Each counted line has to be one quality said it was handing back, to
        the same place. Anything else is a different movement. */
-    for (const c of counted) {
-      const match = (r.lines ?? []).find(
-        (l: any) => l.item.toLowerCase() === c.item.toLowerCase()
-          && l.warehouse === c.warehouse
-          && (l.location ?? '') === (c.location ?? ''));
-      if (!match) {
-        throw new BadRequestException(
-          `"${c.item}" into ${c.warehouse}${c.location ? ` / ${c.location}` : ''} `
-          + 'was not part of this hand-back.');
-      }
-      if (c.quantity > match.quantity) {
-        throw new BadRequestException(
-          `"${c.item}": quality handed back ${match.quantity}, and ${c.quantity} were counted.`);
-      }
-    }
+    assertCountedWasHandedBack(counted, handedBack, Number(dto.round));
+
+    /*
+     * Everything that can refuse this confirm refuses it here, before a
+     * single row is queued.
+     *
+     * The reason check used to sit *below* the enqueue loop. A keeper who
+     * corrected a quantity and left the note empty got an error, saw the
+     * round still Waiting, and confirmed again — and both attempts' rows
+     * reached the sheet. See `write/qc-rules.ts`.
+     */
+    const note = String(dto.note ?? '').trim();
+    const difference = confirmDifference(counted, handedBack);
+    requireReasonForDifference(difference, note);
 
     /*
      * Two rows per line: out of WH-05 and into the destination.
@@ -442,7 +447,7 @@ export class WarehouseQcService {
       into[TX.enteredBy] = by;
       await this.queue.enqueue('LEDGER_ROW', into);
 
-      rows += 2;
+      rows += ROWS_PER_CONFIRMED_LINE;
     }
 
     /* What the keeper actually took, line by line. */
@@ -458,37 +463,6 @@ export class WarehouseQcService {
     }));
 
     r.status = 'Confirmed';
-    /*
-     * A changed quantity needs a reason before it is booked.
-     *
-     * Quality said it was handing back fifty and the warehouse counted
-     * forty-eight: those two pieces are either a miscount, a loss, or
-     * something still in a box — and which of those it is cannot be worked
-     * out afterwards from the numbers alone. The Apps Script's own wording
-     * is "change a quantity to what you really received and write why. Only
-     * then it is booked in the sheet."
-     *
-     * Counting the same as quality said needs no note: agreeing is not an
-     * exception and asking for one would teach people to type a full stop.
-     */
-    const changed = counted.filter((c) => {
-      /* The same comparison the loop above makes, so a line counted as
-         matching there cannot read as unmatched here. */
-      const said = (r.lines ?? []).find(
-        (l: any) => l.item.toLowerCase() === c.item.toLowerCase()
-          && l.warehouse === c.warehouse
-          && (l.location ?? '') === (c.location ?? ''));
-      return Number(said?.quantity ?? 0) !== c.quantity;
-    });
-
-    const note = String(dto.note ?? '').trim();
-    if (changed.length && note.length < 3) {
-      const which = changed.slice(0, 3).map((c) => c.item).join(', ');
-      throw new BadRequestException(
-        `Say why the count differs on ${which}`
-        + `${changed.length > 3 ? ` and ${changed.length - 3} more` : ''}.`);
-    }
-
     r.confirmedAt = date;
     r.confirmedBy = who(p);
     r.confirmedLines = counted;
@@ -496,14 +470,6 @@ export class WarehouseQcService {
 
     await this.save(b.rowNumber, lines, b.state);
     await this.reader.invalidate();
-
-    const difference = counted.map((c) => {
-      const said = (r.lines ?? []).find(
-        (l: any) => l.item.toLowerCase() === c.item.toLowerCase()
-          && l.warehouse === c.warehouse
-          && (l.location ?? '') === (c.location ?? ''))?.quantity ?? 0;
-      return { item: c.item, handedBack: said, counted: c.quantity, gap: c.quantity - said };
-    }).filter((d) => d.gap !== 0);
 
     await this.audit.write({
       actorId: p.id, moduleKey: 'warehouse', action: 'warehouse.qc.confirm',
@@ -521,14 +487,9 @@ export class WarehouseQcService {
    * handed back stays open for ever otherwise. This closes the gap
    * explicitly, with a reason, rather than letting it be forgotten.
    */
-  async markShort(p: Principal, dto: {
-    serial: string; item: string; quantity: number; reason: string;
-  }) {
+  async markShort(p: Principal, dto: QcAdjustmentInput) {
     const b = await this.mustFind(dto.serial);
-    const reason = String(dto.reason ?? '').trim();
-    if (!reason) {
-      throw new BadRequestException('Say what happened to them.');
-    }
+    const reason = shortageReason(dto);
 
     const item = String(dto.item ?? '').trim();
     const qty = whole(dto.quantity, 'The quantity');
@@ -581,10 +542,9 @@ export class WarehouseQcService {
    * At most the number recorded missing, per item. Without that ceiling a
    * "found" is a way to invent stock.
    */
-  async markFound(p: Principal, dto: {
-    serial: string; item: string; quantity: number; comment?: string;
-  }) {
+  async markFound(p: Principal, dto: QcAdjustmentInput) {
     const b = await this.mustFind(dto.serial);
+    const comment = foundComment(dto);
     const item = String(dto.item ?? '').trim();
     const qty = whole(dto.quantity, 'The quantity');
     if (qty < 1) throw new BadRequestException('Write the quantity that was found.');
@@ -627,7 +587,7 @@ export class WarehouseQcService {
       location: locationOf(b.serial),
       patch: b.serial.slice(0, 20),
       notes: `${b.serial}: ${qty} x ${item} found`
-        + (dto.comment ? ` — ${dto.comment}` : ''),
+        + (comment ? ` — ${comment}` : ''),
       lines: [{ item, quantity: qty }],
       /* Derived from the receipt and the item, so a retry adds the pieces
          once however many times the button is pressed. */
@@ -645,7 +605,7 @@ export class WarehouseQcService {
       ...b.state,
       found: [...(b.state.found ?? []), {
         item, quantity: qty,
-        comment: String(dto.comment ?? '').trim(),
+        reason: comment,
         at: sheetDate(DateTime.now().setZone(TZ)), by: who(p),
       }],
     };
@@ -751,7 +711,7 @@ export class WarehouseQcService {
     try { return await this.sheet.read(QC_TAB); } catch { return [[]]; }
   }
 
-  private parse(r: any[], rowNumber: number) {
+  private parse(r: any[], rowNumber: number): Omit<QcBatchView, 'status'> {
     /*
      * Lines and state are JSON in two cells.
      *
@@ -763,12 +723,21 @@ export class WarehouseQcService {
     try { lines = JSON.parse(String(r[QC.lines] ?? '[]')); } catch { lines = []; }
     try { state = JSON.parse(String(r[QC.state] ?? '{}')); } catch { state = {}; }
 
+    const created = r[QC.created] ?? '';
+    const txId = String(r[QC.txId] ?? '').trim();
+
     return {
       rowNumber,
+      /* The sheet has no identifier of its own; the row is the handle. */
+      id: '',
       serial: String(r[QC.serial] ?? '').trim(),
-      created: r[QC.created] ?? '',
+      created,
+      /* Both names for the same value, so a caller written against either
+         service reads it. See `QcBatchView`. */
+      createdAt: created,
       createdBy: String(r[QC.createdBy] ?? '').trim(),
-      txId: String(r[QC.txId] ?? '').trim(),
+      txId,
+      reference: txId,
       stored: String(r[QC.status] ?? '').trim(),
       location: locationOf(String(r[QC.serial] ?? '')),
       cycle: cycleOf(String(r[QC.serial] ?? '')),
@@ -798,6 +767,7 @@ export class WarehouseQcService {
           confirmedLines: Array.isArray(r?.confirmedLines) ? r.confirmedLines : undefined,
         })),
         shortages: Array.isArray(state?.shortages) ? state.shortages : [],
+        found: Array.isArray(state?.found) ? state.found : [],
       },
       updated: r[QC.updated] ?? '',
     };

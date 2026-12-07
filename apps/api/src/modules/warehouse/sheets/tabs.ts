@@ -17,10 +17,18 @@ export const TX_TAB = 'Scarves Inventory';
 /**
  * `Scarves Inventory`.
  *
- * Columns past O are formulas the sheet maintains — Group, NOTES, TOTAL
- * IN/OUT, Month, Week — and are never written from here. `Balance` (N) is a
- * formula too: writing a number into it would replace the formula for that
- * row and break every row below that refers to it.
+ * Columns past O are formulas the sheet maintains — Group, TOTAL IN/OUT,
+ * Month, Week — and are never written from here. `Balance` (N) is a formula
+ * too: writing a number into it would replace the formula for that row and
+ * break every row below that refers to it.
+ *
+ * **`NOTES` (Q) is the exception, and was wrongly listed among them.** It is
+ * free text somebody types: the live tab holds `Warehouse Badr`,
+ * `photo shoot استلام`, `staff-outlet`, `Duplicate` and `PENDIND MARIPOZA` —
+ * the last two being the warehouse's own flag on rows it doubts, and the
+ * misspelling being the proof no formula produced it. It is read here and
+ * imported, because losing it loses the only place staff annotate a movement.
+ * It is still never *written* back to the sheet by this code.
  */
 export const TX = {
   date: 0,            // A
@@ -38,14 +46,19 @@ export const TX = {
   kind: 12,           // M  — Tr. Kind
   // N is the Balance formula. Deliberately absent: see above.
   enteredBy: 14,      // O
+  // P is the Group formula.
+  notes: 16,          // Q  — free text, typed. See the note above.
 } as const;
 
 /** The headers `assertShape` checks before writing a ledger row. */
 export const TX_SHAPE: Record<string, number> = {
   'Date': TX.date,
   'Item Name': TX.itemName,
+  'Ch. Point_': TX.chPoint,
   'National Order #': TX.nationalOrder,
+  'Ch. Point Global': TX.chPointGlobal,
   'Global Order #': TX.globalOrder,
+  'NOTES': TX.notes,
   'Patch Nu.': TX.patch,
   'Stock In': TX.stockIn,
   'Stock Out': TX.stockOut,
@@ -229,7 +242,21 @@ export function normaliseRollStatus(value: unknown): string {
  * asked for both, which is why Reconciliation's "At workshop" chip counted
  * nothing while All counted everything.
  */
-export const JOB_STATUS = ['At workshop', 'Delivered', 'Closed'] as const;
+/*
+ * The five a job order can be in, in the order it passes through them.
+ *
+ * `Waiting` and `Finishing` are the Real workbook's own two, written in
+ * Arabic in `Workshop` column O -- منتظر للدخول في التصنيع and
+ * تم التصنيع و منتظر التاج, 8 job orders and 1. They were added in 0075 for
+ * the same reason 0052 made this a table rather than a CHECK: a status word
+ * the business writes and the application does not know becomes a filter
+ * that matches nothing and a screen that looks like an empty workshop.
+ *
+ * `normaliseWorkshopStatus` above is what turns the Arabic into these.
+ */
+export const JOB_STATUS = [
+  'Waiting', 'At workshop', 'Finishing', 'Delivered', 'Closed',
+] as const;
 export type JobStatus = (typeof JOB_STATUS)[number];
 
 const JOB_STATUS_ALIASES: Record<string, JobStatus> = {
@@ -248,17 +275,203 @@ export function normaliseJobStatus(value: unknown): string {
   return JOB_STATUS_ALIASES[raw.toLowerCase()] ?? raw;
 }
 
+/* ================================ the Real workbook's own rolls tabs ====== */
+/*
+ * Two tabs the extractor's list never had, because the list was built from
+ * what the application writes and these are what the business keeps.
+ *
+ * `Rolls Register`, `Rolls Workshop` and the rest above exist only in the
+ * Test copy, where the application created them. The Real workbook -- the one
+ * the backfill reads -- has carried the same cycle in these two since before
+ * the portal existed: `Rolls Inventory`, a metres ledger, and `Workshop`, one
+ * row per job order.
+ *
+ * They are read, never written. Nothing in the running module writes to the
+ * Real workbook, and these maps exist for the transform.
+ */
+
+export const ROLLS_LEDGER_TAB = 'Rolls Inventory';
+
+/**
+ * `Rolls Inventory`, headers on row 2, data from row 3.
+ *
+ * Two things about this tab mislead on sight and are worth stating once.
+ *
+ * **Column G is headed `Warehouse` and holds a fabric group** -- `Modal
+ * Cotton`, `Bamboo`, `RTW`, 896 rows between the three of them. There is no
+ * WH-04 anywhere in it. It is which fabric store the roll sits in, not a
+ * warehouse in the `wh_warehouses` sense, and reading it as one would invent
+ * three warehouses that do not exist.
+ *
+ * **Columns W onward are a dropdown lookup block, not part of the row.** Row
+ * 3 carries `Rosalie Blush Roll` in column B and `Emerald Queen Roll` in
+ * column X; they have nothing to do with each other. W/X and Y/Z are the
+ * code-to-name lists the data-validation dropdowns read, and AB is the list
+ * of transaction kinds -- which is how we know `Return` and `Open Balance`
+ * are allowed words even though no row has yet used either.
+ */
+export const ROLLS_LEDGER = {
+  date: 0,          // A
+  rollName: 1,      // B  -- matches `Rolls Summury` column C
+  ctn: 2,           // C  -- the carton number painted on the roll
+  jobOrder: 3,      // D  -- WS0125, matching `Workshop` column A
+  metresIn: 4,      // E
+  metresOut: 5,     // F
+  group: 6,         // G  -- headed Warehouse; see above
+  location: 7,      // H  -- empty on all 896 rows
+  kind: 8,          // I  -- Receiving | New Job Order
+  // J is the Balance formula, N/O are TOTAL IN/OUT, P/Q are Month/Week.
+  enteredBy: 10,    // K
+  voucher: 11,      // L  -- Rolls Issuance Voucher No.; empty on all 896 rows
+  notes: 12,        // M
+} as const;
+
+export const ROLLS_LEDGER_SHAPE: Record<string, number> = {
+  'Date': ROLLS_LEDGER.date,
+  'Item Name': ROLLS_LEDGER.rollName,
+  'CTN Num.': ROLLS_LEDGER.ctn,
+  'Job Order Num': ROLLS_LEDGER.jobOrder,
+  'Warehouse': ROLLS_LEDGER.group,
+  'Tr. Kind': ROLLS_LEDGER.kind,
+  'Data Entry By': ROLLS_LEDGER.enteredBy,
+  'NOTES': ROLLS_LEDGER.notes,
+};
+
+/** The two kinds the 896 rows actually use. */
+export const ROLLS_LEDGER_RECEIVING = 'Receiving';
+export const ROLLS_LEDGER_ISSUE = 'New Job Order';
+
+export const WORKSHOP_TAB = 'Workshop';
+
+/**
+ * `Workshop`, one row per job order. Headers on row 1 -- mostly.
+ *
+ * Columns C to U carry bilingual headers. **Columns A and B do not**: row 1
+ * holds `WS0317` and `WS0313`, two serials somebody parked in the corner of
+ * the sheet. So the header row cannot be checked by shape the way every
+ * other tab's can, and the transform reads from row 2 regardless.
+ *
+ * ## 315 job orders, not 1,014
+ *
+ * Rows 2 to 316 are real. Rows 317 to 1,015 are **pre-allocated empty
+ * serials** -- `WS0440` through `WS1138`, every other cell either blank, the
+ * letter `M`, or `#N/A ()` where a lookup has nothing to look up. They are
+ * the next seven hundred numbers waiting to be used, and importing them would
+ * put seven hundred phantom job orders on the Workshop screen.
+ *
+ * They are told apart by having no status, which is the one column every real
+ * row fills.
+ */
+export const WORKSHOP = {
+  serial: 0,            // A  -- WS0125
+  rollCode: 1,          // B  -- 74AB01, a `Rolls Summury` SKU Code
+  productName: 2,       // C
+  group: 3,             // D  -- Printed Cotton | Plain Bamboo | Innercap Bamboo
+  description: 4,       // E  -- Arabic, the colourway and piece count
+  fabricDate: 5,        // F
+  status: 6,            // G  -- Arabic; see WORKSHOP_STATUS_ALIASES
+  rollCount: 7,         // H
+  rollLength: 8,        // I  -- "200M"; the unit is in the cell
+  expectedUnits: 9,     // J
+  gradeA: 10,           // K
+  gradeB: 11,           // L
+  fabricationWaste: 12, // M
+  materialWaste: 13,    // N
+  dryClean: 14,         // O
+  variance: 15,         // P
+  // Q, R, S are percentage formulas over the columns above.
+  deliveredOn: 19,      // T
+  notes: 20,            // U
+} as const;
+
+/**
+ * The four states `Workshop` column G writes, in Arabic, and what each one
+ * is in the vocabulary `wh_statuses` holds.
+ *
+ * Two of them had no code until 0075 added them. Folding `waiting to start`
+ * into `At workshop` would have asserted that production had begun on nine
+ * job orders the workbook says it had not, six of which have fabric issued
+ * and are genuinely waiting and two of which have no fabric issued at all.
+ *
+ * Unknown words are returned unchanged, so the transform refuses them rather
+ * than guessing. That is the whole point of a normaliser here.
+ */
+const WORKSHOP_STATUS_ALIASES: Record<string, string> = {
+  'تم التسليم للمخزن': 'Delivered',
+  'تحت التشغيل': 'At workshop',
+  'منتظر للدخول في التصنيع': 'Waiting',
+  'تم التصنيع و منتظر التاج': 'Finishing',
+};
+
+export function normaliseWorkshopStatus(value: unknown): string {
+  const raw = String(value ?? '').trim().replace(/\s+/g, ' ');
+  if (!raw) return '';
+  return WORKSHOP_STATUS_ALIASES[raw] ?? raw;
+}
+
+/**
+ * A QC hand-back round's status, as the stored blob actually spells it.
+ *
+ * `qc.service.ts` writes `Waiting`, `Confirmed` and `Recalled`, but the
+ * `state` JSON in the live workbook holds `"done"` on rounds written by the
+ * Apps Script before the portal existed. Reading the vocabulary off the
+ * service alone therefore misses history — which is how the first QC
+ * transform run came to reject every round it found.
+ *
+ * Unknown words are returned unchanged so the caller can refuse them. The
+ * point of a normaliser is to fold spellings of the *same* status together,
+ * never to turn an unrecognised one into a plausible guess.
+ */
+const QC_ROUND_STATUS_ALIASES: Record<string, string> = {
+  waiting: 'Waiting',
+  pending: 'Waiting',
+  done: 'Confirmed',
+  confirmed: 'Confirmed',
+  complete: 'Confirmed',
+  completed: 'Confirmed',
+  recalled: 'Recalled',
+  cancelled: 'Recalled',
+  canceled: 'Recalled',
+};
+
+export function normaliseQcRoundStatus(value: unknown): string {
+  const raw = String(value ?? '').trim();
+  if (!raw) return 'Waiting';
+  return QC_ROUND_STATUS_ALIASES[raw.toLowerCase()] ?? raw;
+}
+
 /**
  * `Rolls Summury` — the roll catalogue, read only.
  *
- * Column A is the code and column B the name, and the Apps Script refuses a
- * receiving line whose code is not in it (`Unknown roll code`). The portal
+ * Column A is the code and **column C** the name, and the Apps Script refuses
+ * a receiving line whose code is not in it (`Unknown roll code`). The portal
  * offered a free-text box backed by whatever names were already in the
  * register instead, so a typo became a new roll and the code never got
  * written at all. The tab name is misspelled in the live sheet; the reader
  * accepts either spelling.
+ *
+ * Column B is `SKU Group` and names the family, not the roll: four values —
+ * "Printed Cotton", "Plain Bamboo", "Innercap Bamboo", "RTW" — across the
+ * whole catalogue. Reading it as the name is what `catalogue()` used to do,
+ * and it is recorded here rather than only in the service because the headers
+ * are the evidence: `SKU Code`, `SKU Group`, `Roll SKU`.
  */
 export const ROLLS_CATALOGUE_TABS = ['Rolls Summury', 'Rolls Summary'];
+
+/**
+ * Where the catalogue's two useful columns are, by header and by position.
+ *
+ * Both, because they answer different failures. The header is how a reader
+ * finds the column after somebody inserts one; the position is all that is
+ * left when somebody renames the header instead.
+ */
+export const ROLLS_CATALOGUE = {
+  code: 0,
+  group: 1,
+  name: 2,
+  codeHeader: 'sku code',
+  nameHeader: 'roll sku',
+} as const;
 
 /**
  * `Rolls Settings` — the planning constants, one per row.

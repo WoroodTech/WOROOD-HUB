@@ -1,0 +1,219 @@
+[
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 34339,
+    "reason": "NO_PROBE_VALUE",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-03. A blank separator line inside a completed transfer block. Patch 526 is 26 staged rows, source rows 34331-34359, all of which imported; they move eight Silk items WH-02 to WH-05 and back, and their net effect in the ledger is exactly 0. This row carries the patch number and nothing else: no date, no item, no place, no quantity. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 34348,
+    "reason": "NO_PROBE_VALUE",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-03. A blank separator line inside a completed transfer block. Patch 526 is 26 staged rows, source rows 34331-34359, all of which imported; they move eight Silk items WH-02 to WH-05 and back, and their net effect in the ledger is exactly 0. This row carries the patch number and nothing else: no date, no item, no place, no quantity. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 34354,
+    "reason": "NO_PROBE_VALUE",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-03. A blank separator line inside a completed transfer block. Patch 526 is 26 staged rows, source rows 34331-34359, all of which imported; they move eight Silk items WH-02 to WH-05 and back, and their net effect in the ledger is exactly 0. This row carries the patch number and nothing else: no date, no item, no place, no quantity. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Creating New Item",
+    "sourceRow": 3479,
+    "reason": "NO_PROBE_VALUE",
+    "disposition": "EXCLUDE",
+    "rationale": "Approved 2026-12-03. A mis-keyed new-item request: the values sit one column to the right of where they belong, so Color is blank - which is the probe column, and why it quarantined - while Products Kind holds 'Dusty blush', Material holds 'Printed' and Color Coding holds 'Bamboo'. A new-item request is not stock and never was, so it is excluded. Whether the item it describes should exist is a SEPARATE decision and is not taken here: nothing resembling 'Dusty blush Printed Bamboo' is in the catalogue, and the only Dusty Blush item is a Modal scarf."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35439,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35440,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35441,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35442,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35443,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35444,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35445,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35446,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35447,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35448,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35449,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35450,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35451,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35452,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35453,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35454,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35455,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35456,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35457,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35458,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35459,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35460,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35461,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35462,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. One of 24 rows contiguous at the bottom of the tab (35439-35462), identical in shape: no item, no place, no kind, quantity zero, and the row's own lookup column reporting #N/A on a blank key. That is a formula the spreadsheet filled past the end of the data, not a movement. Their Month/Week formulas read 11/45 from a real date, unlike the dateless rows held back for review. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 34236,
+    "reason": "NO_PROBE_VALUE",
+    "disposition": "DISCARD_SHEET_ARTEFACT",
+    "rationale": "Approved 2026-12-06. Tr. Kind = Transfer and Data Entry By = Moataz, and nothing else: no date, no item, no place, no quantity. Unlike rows 34339/34348/34354 it carries no patch number, so it belongs to no completed block and names nothing that could be reconciled against one. A transfer line begun and abandoned leaves no stock either way. Nothing is imported and the cells stay in quarantine as evidence."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 34248,
+    "reason": "NO_ITEM_NAME",
+    "disposition": "STRUCTURAL_ROW",
+    "rationale": "Approved 2026-12-06. A separator inside one transfer, not a movement. Source rows 34245-34247 are the OUT legs (three Square Silk items leaving WH-05 / Worood Quality) and 34249-34251 are the matching IN legs (the same three arriving at WH-04 / Sewing and WH-02 / Local). This row sits between the two blocks carrying the date, \"Transfer\", the holding warehouse WH-08 and the person who typed it, with no item, no location and no quantity in either direction. It is not a sheet artefact: a person typed it, which is why it is not filed with the dragged-down formula rows at the bottom of the tab. Nothing is imported and the cells stay in quarantine as evidence. No special case was added for this row number: the generic required-field rule quarantined it, and this records what it turned out to be."
+  },
+  {
+    "tab": "Rolls Register",
+    "sourceRow": 427,
+    "reason": "DUPLICATE_KEY",
+    "disposition": "EXCLUDE",
+    "rationale": "Approved 2026-12-06 by the migration owner, for the rehearsal only. R000197 and R000196 are both open rolls of Vanilla Innercap Bamboo (88AD10) in carton 76, which the open-carton uniqueness rule does not allow. R000196 is kept as the retained rehearsal record and R000197 is excluded; the owner directed that the rehearsal not wait on physical verification of a test record. This is a decision about one row of rehearsal data and carries no implication for the real Sheet: whether the uniqueness rule itself is right for production is reported separately and no schema change was made for this row. The cells stay in quarantine as evidence."
+  }
+]

@@ -20,12 +20,13 @@ import { DateTime } from 'luxon';
 import { Principal } from '../../common/auth';
 import { AuditService } from '../../core/core.module';
 import { WarehouseSheetClient } from './sheets/warehouse-sheet.client';
-import { WarehouseReaderService } from './sheets/warehouse-reader.service';
+import { WarehouseReader } from './read/warehouse-reader';
 import {
   DOC_TYPES, DOCS_REGISTER, DOCS_REGISTER_TAB,
   PRINT_DOCS, PRINT_DOCS_TAB,
 } from './sheets/tabs';
 import { sheetDate } from './sheets/parse-date';
+import { Label, labelSheet } from './write/documents-rules';
 
 const TZ = 'Africa/Cairo';
 
@@ -40,7 +41,7 @@ export class WarehouseDocumentsService {
 
   constructor(
     private readonly sheet: WarehouseSheetClient,
-    private readonly reader: WarehouseReaderService,
+    private readonly reader: WarehouseReader,
     private readonly audit: AuditService,
   ) {}
 
@@ -86,12 +87,23 @@ export class WarehouseDocumentsService {
         /* The catalogue's spelling, not what was typed: the label has to
            match what the ledger calls it. */
         name: item.name,
+        /*
+         * The canonical identifier, where the reader has one.
+         *
+         * Empty while the Sheet is authoritative — it has no SKU column —
+         * so the label falls back to the item code for this release and
+         * the screen reads `sku || code`. After cutover the SKU is what
+         * is printed and encoded, and `code` becomes the small secondary
+         * line. See ITEM_CODE_TRANSITION.md.
+         */
+        sku: item.sku,
+        /* @deprecated the Sheet's Item Code. */
         code: item.code,
         group: item.group,
-        /* What the QR encodes. The code alone, so a scanner reading it gets
-           something that can be looked up rather than a URL that will be
-           wrong the first time anything moves. */
-        qr: item.code,
+        /* What the QR encodes. One identifier alone, so a scanner reading
+           it gets something that can be looked up rather than a URL that
+           will be wrong the first time anything moves. */
+        qr: item.sku || item.code,
         copies: l.copies,
       });
     }
@@ -104,16 +116,10 @@ export class WarehouseDocumentsService {
             + (missing.length > 5 ? `, and ${missing.length - 5} more.` : '.'));
     }
 
-    return {
-      labels: out,
-      total: out.reduce((n, l) => n + l.copies, 0),
-      /* The two papers the warehouse uses. Stated here so the screen and the
-         stylesheet cannot drift apart on the dimensions. */
-      papers: [
-        { key: 'label', label: 'Label printer — 50 × 30 mm', width: 50, height: 30 },
-        { key: 'a4', label: 'A4 sheet (many labels)', width: 210, height: 297 },
-      ],
-    };
+    /* Composed by `labelSheet` rather than here, so the PostgreSQL
+       implementation answers with the same object rather than one that
+       looks like it. */
+    return labelSheet(out);
   }
 
   /* ---------------------------------------------- printed documents -- */

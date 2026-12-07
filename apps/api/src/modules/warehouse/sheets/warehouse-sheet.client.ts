@@ -8,7 +8,7 @@
  * The sheet is the source of truth. This reads from it and appends to it; it
  * never decides anything itself.
  */
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { google, sheets_v4 } from 'googleapis';
 import { config } from '../../../common/config';
 import { ITEMS_TAB } from './tabs';
@@ -72,8 +72,10 @@ export class WarehouseSheetClient {
   get mode(): 'off' | 'dry' | 'live' { return config.warehouseSheets.mode; }
 
   get configured(): boolean {
-    return !!(config.warehouseSheets.spreadsheetId
-      && config.warehouseSheets.serviceAccountKey);
+    /* The id may come from the override, so it is `this.id` that has to be
+       present — not the configured one. A migration run pointed at the Real
+       Sheet needs no `WAREHOUSE_SPREADSHEET_ID` set at all. */
+    return !!(this.id && config.warehouseSheets.serviceAccountKey);
   }
 
   private client(): sheets_v4.Sheets {
@@ -87,23 +89,138 @@ export class WarehouseSheetClient {
        multi-line, and in an env file its newlines arrive as the two
        characters \ and n — the signature then fails with an error about the
        key format that sends people looking at sharing permissions instead. */
-    const creds = JSON.parse(
-      Buffer.from(config.warehouseSheets.serviceAccountKey, 'base64').toString('utf8'));
+    let creds: any;
+    const decoded =
+      Buffer.from(config.warehouseSheets.serviceAccountKey, 'base64').toString('utf8');
+    try {
+      creds = JSON.parse(decoded);
+    } catch {
+      /* Says which of the two things is wrong, because the bare parse error
+         names a character position in a value nobody can see. The usual cause
+         is a key copied into `.env` that stopped at the first newline, which
+         decodes to a prefix of the JSON and fails exactly here. */
+      throw new WarehouseSheetOffError(
+        'WAREHOUSE_SA_KEY_B64 does not decode to the service-account JSON '
+        + `(${decoded.length} bytes decoded). It must be the whole key file, `
+        + 'base64-encoded in one line.');
+    }
+    if (!creds?.client_email || !creds?.private_key) {
+      throw new WarehouseSheetOffError(
+        'WAREHOUSE_SA_KEY_B64 decoded to JSON with no client_email or '
+        + 'private_key in it. It must be the service-account key file itself.');
+    }
 
     const auth = new google.auth.JWT({
       email: creds.client_email,
       key: creds.private_key,
-      scopes: ['https://www.googleapis.com/auth/spreadsheets'],
+      /*
+       * A read-only client asks Google for a read-only token.
+       *
+       * The guards on `appendRows` and `write` below are the ones that
+       * produce a sensible error, but they are guards in our own code and
+       * a future call site could be added below them. This is the one that
+       * holds whatever the code does: a token minted for
+       * `spreadsheets.readonly` cannot write, and Google refuses it at the
+       * API rather than trusting us to. The migration reads the Real
+       * workbook and must never write to it — this is what makes that true
+       * rather than intended.
+       */
+      scopes: [this.readOnly
+        ? 'https://www.googleapis.com/auth/spreadsheets.readonly'
+        : 'https://www.googleapis.com/auth/spreadsheets'],
     });
 
     return (this.api = google.sheets({ version: 'v4', auth }));
   }
 
-  private get id(): string { return config.warehouseSheets.spreadsheetId; }
+  /**
+   * Which workbook this client reads.
+   *
+   * Normally the configured one. The migration commands can point a client at
+   * a different workbook for one run — which is how the Real Sheet is read at
+   * backfill time without changing the deployment's configuration, and
+   * without the running application ever reading anything but its own.
+   *
+   * Set once at construction and never afterwards: a client that could be
+   * re-pointed mid-run is one that could read half of each workbook.
+   */
+  private readonly overrideId: string | null;
+
+  /**
+   * `@Optional()` because Nest cannot resolve a `string`.
+   *
+   * The parameter exists for the migration commands, which construct a
+   * client by hand and point it at another workbook for one run. Nest
+   * constructs this one too, from the module's providers, and with
+   * `emitDecoratorMetadata` on it sees a parameter of type `String` and
+   * looks for a provider called `String`. There is none, so the whole
+   * module fails to start — *"Nest can't resolve dependencies of the
+   * WarehouseSheetClient (?)"* — and the server never comes up.
+   *
+   * Nothing caught that, because every suite runs under `tsx`, which does
+   * not emit the metadata at all. `warehouse-wiring.test.ts` compiles first
+   * for exactly this reason.
+   */
+  /**
+   * True when this client may only read.
+   *
+   * `@Optional()` for the same reason the id above is: Nest sees a
+   * parameter of type `Boolean`, looks for a provider called `Boolean`, and
+   * fails to start the module without it. The application's own client is
+   * constructed by Nest and gets `undefined` here, so it keeps its write
+   * access; the migration commands construct theirs by hand and pass true.
+   */
+  private readonly readOnly: boolean;
+
+  constructor(@Optional() spreadsheetId?: string, @Optional() readOnly?: boolean) {
+    this.overrideId = spreadsheetId?.trim() || null;
+    this.readOnly = readOnly === true;
+  }
+
+  /** Refuses a write on a client that was built to read. */
+  private refuseIfReadOnly(what: string): void {
+    if (!this.readOnly) return;
+    throw new WarehouseSheetOffError(
+      `This spreadsheet client is read-only, so ${what} was refused. The `
+      + 'migration reads the workbook and never writes to it.');
+  }
+
+  /** The workbook id in use, for a run to record alongside what it read. */
+  get spreadsheetId(): string { return this.id; }
+
+  private get id(): string {
+    return this.overrideId ?? config.warehouseSheets.spreadsheetId;
+  }
 
   /** Where a tab's headers live. */
   headerRow(tab: string): number {
     return WarehouseSheetClient.HEADER_ROW[tab] ?? 1;
+  }
+
+  /**
+   * Which tabs this spreadsheet actually has, and how tall each grid is.
+   *
+   * For the migration extractor, which reads the workbook rather than one
+   * known tab: it has to discover what is there rather than assume the
+   * twenty names this code happens to know. That matters in both directions
+   * — a tab somebody renamed is reported instead of read as empty, and the
+   * roll catalogue's two spellings (`Rolls Summury` is the live one) are
+   * resolved against the file rather than guessed.
+   *
+   * `rowCount` is the grid's height, not the count of rows carrying data. It
+   * is the extractor's upper bound for windowed reads; where the data stops
+   * is decided per row, because both big tabs carry formulas pre-filled
+   * thousands of rows below their last entry.
+   */
+  async tabs(): Promise<Array<{ title: string; rowCount: number }>> {
+    const meta = await this.client().spreadsheets.get({
+      spreadsheetId: this.id,
+      fields: 'sheets(properties(title,gridProperties/rowCount))',
+    });
+    return (meta.data.sheets ?? []).map((s) => ({
+      title: String(s.properties?.title ?? ''),
+      rowCount: Number(s.properties?.gridProperties?.rowCount ?? 0),
+    })).filter((s) => !!s.title);
   }
 
   /**
@@ -187,6 +304,7 @@ export class WarehouseSheetClient {
 
   /** Add contiguous rows to a tab in one Sheets write. */
   async appendRows(tab: string, rows: any[][]): Promise<{ tab: string; rowNumber: number }> {
+    this.refuseIfReadOnly(`an append to ${tab}`);
     if (!rows.length) throw new Error('At least one warehouse sheet row is required.');
 
     if (this.mode === 'off') {
@@ -348,6 +466,7 @@ export class WarehouseSheetClient {
 
   /** Overwrite one range. Used for corrections, never for appends. */
   async write(tab: string, range: string, values: any[][]): Promise<void> {
+    this.refuseIfReadOnly(`a write to ${tab}!${range}`);
     if (this.mode !== 'live') {
       throw new WarehouseSheetOffError(
         'The warehouse sheet is not in live mode, so nothing was written.');

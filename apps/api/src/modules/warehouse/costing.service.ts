@@ -10,16 +10,17 @@
  * the ones already in use, so a number read here matches a number read there.
  */
 import {
-  BadRequestException, ForbiddenException, Injectable, Logger,
+  BadRequestException, ForbiddenException, Inject, Injectable, Logger,
 } from '@nestjs/common';
 import { DateTime } from 'luxon';
 import { Principal } from '../../common/auth';
 import { AuditService } from '../../core/core.module';
 import { WarehouseSheetClient } from './sheets/warehouse-sheet.client';
-import { WarehouseReaderService } from './sheets/warehouse-reader.service';
-import { WarehouseRollsService } from './rolls.service';
+import { WarehouseReader } from './read/warehouse-reader';
+import { WAREHOUSE_ROLLS, WarehouseRollsPort } from './write/ports';
 import { SETTINGS_TAB, counts } from './sheets/tabs';
 import { parseSheetDate } from './sheets/parse-date';
+import { CostUpdate, costEntries } from './write/costing-rules';
 
 const TZ = 'Africa/Cairo';
 
@@ -68,8 +69,18 @@ export class WarehouseCostingService {
 
   constructor(
     private readonly sheet: WarehouseSheetClient,
-    private readonly reader: WarehouseReaderService,
-    private readonly rolls: WarehouseRollsService,
+    private readonly reader: WarehouseReader,
+    /*
+     * The rolls port, not the Sheets class.
+     *
+     * Costing reads job orders and the register to work out what the
+     * workshop still owes. Holding the Sheets service meant that after the
+     * write switch the planning screen would have gone on asking Google
+     * about job orders while the job orders themselves were being written
+     * to PostgreSQL — the two answers drifting apart with nothing failing.
+     */
+    @Inject(WAREHOUSE_ROLLS)
+    private readonly rolls: WarehouseRollsPort,
     private readonly audit: AuditService,
   ) {}
 
@@ -210,65 +221,26 @@ export class WarehouseCostingService {
    * Manager or admin, as it is there. Salaries and indirect expenses are
    * per month, keyed `YYYY-MM`.
    */
-  async setCosts(p: Principal, canManage: boolean, dto: {
-    rent?: number; utilities?: number; fabric?: number;
-    prices?: Partial<Record<'gradeAPlus' | 'gradeA' | 'gradeB' | 'gradeC', number>>;
-    salary?: { month: string; amount: number };
-    indirect?: { month: string; amount: number };
-  }) {
+  async setCosts(p: Principal, canManage: boolean, dto: CostUpdate) {
     if (!canManage) {
       throw new ForbiddenException('Only a manager or an admin can change the costs.');
     }
 
-    const changed: Record<string, number> = {};
-
-    const simple: Record<string, number | undefined> = {
-      rent: dto.rent, utilities: dto.utilities, fabric: dto.fabric,
-    };
-    for (const [key, raw] of Object.entries(simple)) {
-      if (raw === undefined) continue;
-      const value = Number(raw);
-      if (!Number.isFinite(value) || value < 0) {
-        throw new BadRequestException(`"${key}" must be 0 or more.`);
-      }
-      await this.put(p, key, value);
-      changed[key] = value;
-    }
-
-    const priceKey: Record<string, string> = {
-      gradeAPlus: 'p_ap', gradeA: 'p_a', gradeB: 'p_b', gradeC: 'p_c',
-    };
-    for (const [name, raw] of Object.entries(dto.prices ?? {})) {
-      const key = priceKey[name];
-      if (!key) throw new BadRequestException(`"${name}" is not a grade.`);
-      const value = Number(raw);
-      if (!Number.isFinite(value) || value < 0) {
-        throw new BadRequestException(`The price for ${name} must be 0 or more.`);
-      }
-      await this.put(p, key, value);
-      changed[name] = value;
-    }
-
-    for (const [prefix, entry] of [['sal_', dto.salary], ['ind_', dto.indirect]] as const) {
-      if (!entry) continue;
-      const month = String(entry.month ?? '').trim();
-      if (!/^\d{4}-\d{2}$/.test(month)) {
-        throw new BadRequestException('A month looks like 2026-11.');
-      }
-      const amount = Number(entry.amount);
-      if (!Number.isFinite(amount) || amount < 0) {
-        throw new BadRequestException('The amount must be 0 or more.');
-      }
-      await this.put(p, prefix + month, amount);
-      changed[prefix + month] = amount;
-    }
+    /* Validated and keyed in `costing-rules`, so the PostgreSQL
+       implementation accepts exactly the same body and refuses exactly the
+       same ones. Both the single-month `salary` the screen sends and the
+       many-month `salaries` form are handled there. */
+    const { entries, changed } = costEntries(dto);
+    for (const [key, value] of entries) await this.put(p, key, value);
 
     await this.audit.write({
       actorId: p.id, moduleKey: 'warehouse', action: 'warehouse.costing.costs',
-      entityType: 'warehouse_settings', entityId: 'costs', payload: changed,
+      entityType: 'warehouse_costs', entityId: 'costs', payload: changed,
     });
 
-    return { ok: true, changed };
+    /* `saved` beside `changed`: the screen reads `changed`, and losing it
+       would have been a silent break the first time writes switched. */
+    return { ok: true, changed, saved: entries.length };
   }
 
   /**

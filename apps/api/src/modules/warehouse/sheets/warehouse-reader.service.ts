@@ -18,23 +18,19 @@ import {
   TX, TX_SHAPE, TX_TAB, WAREHOUSES, WAREHOUSE_LOCATIONS,
 } from './tabs';
 
-export interface WarehouseItem {
-  /** The computed code — what the sheet's Item Code column holds. */
-  code: string;
-  /** The computed description, which is what the ledger calls the item. */
-  name: string;
-  group: string;
-  color: string;
-  kind: string;
-  material: string;
-}
+import {
+  Balance, CodingTables, MovementFilter, MovementRow, PriorPosting,
+  WarehouseItem, WarehousePlace, WarehouseReader,
+} from '../read/warehouse-reader';
 
-export interface Balance {
-  item: string;
-  warehouse: string;
-  location: string;
-  balance: number;
-}
+/*
+ * These two moved to `read/warehouse-reader.ts` when the interface was
+ * extracted (Phase 5 step 2a) and are re-exported here so that the thirteen
+ * files importing them from this module keep working unchanged. The types
+ * describe what the Warehouse reads, not how the sheet stores it, which is
+ * why they belong with the contract rather than with this implementation.
+ */
+export type { Balance, WarehouseItem };
 
 /** How long a read is trusted before it is taken again. */
 const TTL = {
@@ -51,10 +47,10 @@ const BALANCES_CACHE_LOCK = 'warehouse-balances-cache';
 const BALANCES_CACHE_VERSION = 'warehouse-transfer-batch-v2';
 
 @Injectable()
-export class WarehouseReaderService {
+export class WarehouseReaderService extends WarehouseReader {
   private readonly log = new Logger('WarehouseReader');
 
-  constructor(private readonly sheet: WarehouseSheetClient) {}
+  constructor(private readonly sheet: WarehouseSheetClient) { super(); }
 
   /* ------------------------------------------------------- the cache -- */
 
@@ -212,6 +208,10 @@ export class WarehouseReaderService {
         if (code.startsWith('#') || name.startsWith('#')) continue;
 
         out.push({
+          /* The sheet has no canonical SKU column and never had one. Empty
+             rather than filled with the item code, which is the field being
+             retired — see ITEM_CODE_TRANSITION.md. */
+          sku: '',
           code, name,
           group: String(r[ITEMS.group] ?? '').trim(),
           color: String(r[ITEMS.color] ?? '').trim(),
@@ -233,7 +233,7 @@ export class WarehouseReaderService {
    * item and extending the coding scheme, which is worth knowing before
    * pressing the button.
    */
-  async codingTables() {
+  async codingTables(): Promise<CodingTables> {
     return this.cached('keys', TTL.keys, async () => {
       const rows = await this.sheet.read(KEYS_TAB);
       const pick = (nameCol: number, codeCol: number) => {
@@ -376,7 +376,7 @@ export class WarehouseReaderService {
    * a code change, and a location that exists but has never been used does
    * not disappear from the dropdown.
    */
-  async warehouses() {
+  async warehouses(): Promise<WarehousePlace[]> {
     const used = await this.balances();
     const locations: Record<string, Set<string>> = {};
 
@@ -403,13 +403,10 @@ export class WarehouseReaderService {
    * Not cached: this is what somebody looks at straight after posting, and a
    * five-minute-old answer there is the one thing it must never give.
    */
-  async movements(filter: {
-    item?: string; warehouse?: string; kind?: string;
-    order?: string; patch?: string; limit?: number;
-  } = {}) {
+  async movements(filter: MovementFilter = {}): Promise<MovementRow[]> {
     const rows = await this.sheet.read(TX_TAB);
     const limit = Math.min(filter.limit ?? 200, 2000);
-    const out: any[] = [];
+    const out: MovementRow[] = [];
 
     for (let i = rows.length - 1; i >= 1 && out.length < limit; i--) {
       const r = rows[i] ?? [];
@@ -497,6 +494,43 @@ export class WarehouseReaderService {
   }
 
   /**
+   * The next patch number for a kind — the ledger's own `nextPatch_`.
+   *
+   * Moved here from `WarehouseOrdersService`, which read the Transactions
+   * tab directly to work it out. That was a sheet read inside a write
+   * service: with writes switched to PostgreSQL the orders screen would have
+   * gone on asking the sheet for its patch number while posting the rows
+   * somewhere else, and the two sequences would have drifted apart
+   * immediately. It is a read, so it belongs behind the reader and follows
+   * the read switch like everything else.
+   */
+  async nextPatch(kind: string): Promise<string> {
+    const rows = await this.sheet.read(TX_TAB);
+    const want = String(kind ?? '').trim().toLowerCase();
+    let highest = 0;
+    let width = 0;
+
+    for (let i = 1; i < rows.length; i++) {
+      const r = rows[i] ?? [];
+      /* Plain numbers only: `R.O 007` is a receiving serial and belongs to
+         a different sequence. */
+      const m = String(r[TX.patch] ?? '').trim().match(/^(\d+)$/);
+      if (!m) continue;
+      if (String(r[TX.kind] ?? '').trim().toLowerCase() !== want) continue;
+
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > highest) {
+        highest = n;
+        width = Math.max(width, m[1].length);
+      }
+    }
+
+    const next = String(highest + 1);
+    /* Keep the existing padding, if the sheet uses any. */
+    return width > next.length ? next.padStart(width, '0') : next;
+  }
+
+  /**
    * Whether this reference has already been posted.
    *
    * The ledger is the only place that can answer this: HUB's queue knows what
@@ -506,7 +540,9 @@ export class WarehouseReaderService {
    * Scoped to the kind, because the same order number legitimately appears as
    * a `NEW ORDER` and later as a `Return`.
    */
-  async alreadyPosted(dupBy: 'order' | 'patch', reference: string, kind: string) {
+  async alreadyPosted(
+    dupBy: 'order' | 'patch', reference: string, kind: string,
+  ): Promise<PriorPosting | null> {
     const ref = reference.trim();
     if (!ref) return null;
 
