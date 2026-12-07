@@ -357,7 +357,20 @@ async function main() {
     `SELECT legacy_name, decision, item_id FROM ${mapTable}`)) {
     byName.set(norm(r.legacy_name), { itemId: r.item_id, decision: r.decision });
   }
-  /* Decisions recorded against a name, including items created for history. */
+  /*
+   * Decisions recorded against a name, including items created for history.
+   *
+   * `create-historical-items` carries out both CREATE_RETIRED and
+   * CREATE_UNSKUED, and both write the ledger name onto the new item as
+   * `legacy_item_name` — that is the only handle either one has, because a
+   * CREATE_UNSKUED item has no SKU by definition. So both resolve the same
+   * way and the join must name both.
+   *
+   * Matching only CREATE_RETIRED here is what made every CREATE_UNSKUED name
+   * report "decided CREATE_UNSKUED but has no item" and fall out as
+   * ITEM_EXCLUDED, while the item it names was sitting in `cat_items` the
+   * whole time.
+   */
   for (const r of await query<any>(
     `SELECT d.ledger_name, d.decision,
             COALESCE(bysku.id, bycreated.id) AS item_id
@@ -365,7 +378,8 @@ async function main() {
        LEFT JOIN cat_items bysku ON d.sku IS NOT NULL
              AND lower(bysku.sku) = lower(d.sku)
              AND bysku.merged_into IS NULL AND bysku.excluded_at IS NULL
-       LEFT JOIN cat_items bycreated ON d.decision = 'CREATE_RETIRED'
+       LEFT JOIN cat_items bycreated
+             ON d.decision IN ('CREATE_RETIRED', 'CREATE_UNSKUED')
              AND lower(bycreated.legacy_item_name) = lower(d.ledger_name)
              AND bycreated.merged_into IS NULL AND bycreated.excluded_at IS NULL`)) {
     if (!byName.has(norm(r.ledger_name)) || r.item_id) {

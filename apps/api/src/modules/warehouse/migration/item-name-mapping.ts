@@ -6,9 +6,10 @@
  *   npx tsx src/modules/warehouse/migration/item-name-mapping.ts --apply-confirmed
  *
  * Report only unless `--apply-confirmed` is given, and even then it writes
- * nothing but decisions into `wh_item_name_map_dev` — no movement is posted
- * and no balance is computed. The backfill is a separate step behind its own
- * approval.
+ * nothing but decisions into the run's decision table — `wh_item_name_map`
+ * for a production run, `wh_item_name_map_dev` for a rehearsal — and no
+ * movement is posted and no balance is computed. The backfill is a separate
+ * step behind its own approval.
  *
  * ## Why this is the step that can lose data
  *
@@ -104,10 +105,41 @@ async function main() {
   const csvAt = argv.find((a) => a.startsWith('--csv='))?.slice('--csv='.length);
   const jsonAt = argv.find((a) => a.startsWith('--json='))?.slice('--json='.length);
   const applyConfirmed = argv.includes('--apply-confirmed');
+  const runArg = argv.find((a) => a.startsWith('--run='))?.slice('--run='.length);
 
   const db = (await one<any>('SELECT current_database() AS name'))!.name as string;
+
+  /*
+   * Which decision table this run reads and writes.
+   *
+   * A rehearsal's decisions are kept apart from the real ones, and which
+   * table is used follows the run rather than a flag somebody passes — the
+   * same rule `item-name-report.ts` and `backfill-ledger.ts` already apply.
+   *
+   * This used to be hardcoded to `wh_item_name_map_dev`. On a production run
+   * that wrote every decision into a table the ledger never reads, so the
+   * ledger resolved almost nothing and the names looked undecided to it
+   * while this command reported them settled. Following the run closes that.
+   */
+  const run = runArg
+    ? await one<any>(
+      `SELECT id, source FROM wh_import_runs WHERE id = $1`, [runArg])
+    : await one<any>(
+      `SELECT id, source FROM wh_import_runs ORDER BY started_at DESC LIMIT 1`);
+  if (!run) {
+    throw new Error(
+      'No extract run in this database, so there is no way to tell a '
+      + 'rehearsal from a production run and no safe table to write.\n'
+      + '  Run the extractor first: '
+      + 'npx tsx src/modules/warehouse/migration/extract.ts');
+  }
+  const decisionTable = run.source === 'production'
+    ? 'wh_item_name_map' : 'wh_item_name_map_dev';
+
   console.log('\nLedger item-name mapping');
   console.log(`  database  ${db}`);
+  console.log(`  run       ${run.id}   source: ${run.source}`);
+  console.log(`  decisions ${decisionTable}`);
 
   /* ------------------------------------------------- the ledger names -- */
   const staged = await query<any>(
@@ -187,7 +219,7 @@ async function main() {
   /* Decisions already taken are not re-asked. */
   const decided = new Map<string, any>();
   for (const d of await query<any>(
-    `SELECT legacy_name, decision, item_id FROM wh_item_name_map_dev`)) {
+    `SELECT legacy_name, decision, item_id FROM ${decisionTable}`)) {
     decided.set(String(d.legacy_name).toLowerCase(), d);
   }
 
@@ -683,14 +715,14 @@ async function main() {
   if (!applyConfirmed) {
     console.log(`\n  Nothing was written. --apply-confirmed would record the `
       + `${matched.length} unambiguous MATCH decisions in `
-      + 'wh_item_name_map_dev. Everything else stays undecided.\n');
+      + `${decisionTable}. Everything else stays undecided.\n`);
     await closeDb();
     return;
   }
 
   let wrote = 0;
   /*
-   * A name already in `wh_item_name_map_dev` is reported as MATCH with no
+   * A name already in the decision table is reported as MATCH with no
    * candidate list, because the decision was taken on a previous run and
    * there is nothing left to choose between. Those are skipped here: the row
    * they would write is already there.
@@ -709,7 +741,7 @@ async function main() {
   for (const m of matched) {
     if (!m.candidates[0]) continue;
     await query(
-      `INSERT INTO wh_item_name_map_dev (legacy_name, decision, item_id, note)
+      `INSERT INTO ${decisionTable} (legacy_name, decision, item_id, note)
        VALUES ($1, 'MATCH', $2, $3)
        ON CONFLICT (legacy_name) DO NOTHING`,
       [m.ledgerName, m.candidates[0].itemId,
