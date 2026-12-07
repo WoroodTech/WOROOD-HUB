@@ -45,7 +45,7 @@
  * **This writes to wh_movements.** Scratch database only.
  */
 import { execFileSync } from 'node:child_process';
-import { writeFileSync, rmSync } from 'node:fs';
+import { writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { query, one, closeDb } from '../src/common/db';
@@ -468,13 +468,22 @@ async function main() {
 
   await query(
     `INSERT INTO wh_import_rows (run_id, tab, source_row, cells)
-     VALUES ($1,$2,1,$3::jsonb), ($1,$2,50972,$4::jsonb), ($1,$2,50973,$5::jsonb)`,
+     VALUES ($1,$2,1,$3::jsonb), ($1,$2,50972,$4::jsonb), ($1,$2,50973,$5::jsonb),
+            ($1,$2,7052,$6::jsonb), ($1,$2,3256,$7::jsonb)`,
     [innercap, TAB,
       JSON.stringify(header()),
       /* The pair exactly as production holds it: 147 out, 147 in, one date,
          one item, Transfer, and neither leg naming a warehouse. */
       JSON.stringify(row('11 Nov 2026', 'Probe Unskued Item', '', '147', '', '', 'Transfer')),
-      JSON.stringify(row('11 Nov 2026', 'Probe Unskued Item', '147', '', '', '', 'Transfer'))]);
+      JSON.stringify(row('11 Nov 2026', 'Probe Unskued Item', '147', '', '', '', 'Transfer')),
+      /* Production's row 7052 in shape: same item name as the transfer, three
+         months earlier, Cancelled, and no quantity in either direction. One
+         of the 44 approved for exclusion — and emphatically not part of the
+         transfer, which is why it carries its own decision. */
+      JSON.stringify(row('16 Aug 2026', 'Probe Unskued Item', '', '', '', '', 'Cancelled')),
+      /* And one of the 7 left pending: a Cancelled row that does carry a
+         quantity. It must end undecided, neither imported nor excluded. */
+      JSON.stringify(row('05 Aug 2026', 'Probe Retired Item', '', '1', '', '', 'Cancelled'))]);
 
   /* An extract-owned record with a row-level decision against it, mirroring
      the real file's NO_PROBE_VALUE / 56381 entry. The ledger rebuild must
@@ -493,21 +502,51 @@ async function main() {
 
   const pair = await query<any>(
     `SELECT source_row, reason FROM wh_import_quarantine
-      WHERE run_id = $1 AND tab = $2 AND source_row IN (50972, 50973)
+      WHERE run_id = $1 AND tab = $2 AND source_row IN (50972, 50973, 7052, 3256)
       ORDER BY source_row`, [innercap, TAB]);
-  eq('the corrected resolver moves both rows to NO_WAREHOUSE',
+  eq('every blank-warehouse row lands on NO_WAREHOUSE, quantity or not',
     pair.map((p: any) => [Number(p.source_row), p.reason]),
-    [[50972, 'NO_WAREHOUSE'], [50973, 'NO_WAREHOUSE']]);
+    [[3256, 'NO_WAREHOUSE'], [7052, 'NO_WAREHOUSE'],
+      [50972, 'NO_WAREHOUSE'], [50973, 'NO_WAREHOUSE']]);
 
-  /* The rule, in the file's own shape. No sourceRow: it is a decision about
-     a kind of row, and it is the reason that identifies it. */
+  /*
+   * Row-level decisions, not a rule over the reason.
+   *
+   * The approval is for two specific things — the 44 rows carrying no
+   * quantity, and the two legs of the 147-unit transfer — and a rule keyed on
+   * `NO_WAREHOUSE` would have swept up the seven quantity-bearing rows that
+   * nobody has decided yet. So each decision names its row and pins the
+   * record it was made about.
+   *
+   * Row 3256's analogue is deliberately absent from this file: it is one of
+   * the seven, and it must come out of this undecided.
+   */
+  const expect7052 = { '0': '16 Aug 2026', '1': 'Probe Unskued Item',
+    '8': '', '9': '', '10': '', '12': 'Cancelled' };
   const ruleFile = join(tmpdir(), `probe-decisions-${process.pid}.json`);
   writeFileSync(ruleFile, JSON.stringify([
     {
-      tab: TAB, reason: 'NO_WAREHOUSE', disposition: 'EXCLUDE',
-      rationale: 'Probe mirror of the approved rule: a movement needs a place, '
-        + 'and neither leg names one. The pair nets to zero, so excluding it '
-        + 'changes no total. The cells stay for the record.',
+      tab: TAB, sourceRow: 50972, reason: 'NO_WAREHOUSE', disposition: 'EXCLUDE',
+      expect: { '0': '11 Nov 2026', '1': 'Probe Unskued Item',
+        '8': '', '9': '147', '10': '', '12': 'Transfer' },
+      rationale: 'Probe mirror of the approved transfer exclusion, leg 1: a '
+        + 'movement needs a place and this leg names none. The pair nets to '
+        + 'zero, so excluding it changes no total. The cells stay for the record.',
+      decidedBy: 'Probe Reviewer',
+    },
+    {
+      tab: TAB, sourceRow: 50973, reason: 'NO_WAREHOUSE', disposition: 'EXCLUDE',
+      expect: { '0': '11 Nov 2026', '1': 'Probe Unskued Item',
+        '8': '147', '9': '', '10': '', '12': 'Transfer' },
+      rationale: 'Probe mirror of the approved transfer exclusion, leg 2.',
+      decidedBy: 'Probe Reviewer',
+    },
+    {
+      tab: TAB, sourceRow: 7052, reason: 'NO_WAREHOUSE', disposition: 'EXCLUDE',
+      expect: expect7052,
+      rationale: 'Probe mirror of a zero-quantity row: no warehouse to post '
+        + 'against and no quantity in either direction, so it can neither '
+        + 'become a movement nor change a balance.',
       decidedBy: 'Probe Reviewer',
     },
     {
@@ -518,18 +557,41 @@ async function main() {
     },
   ]), 'utf8');
 
+  /* `--out=` matters: without it the command writes its CSV under
+     `docs/warehouse-migration/review` relative to the working directory, and
+     a test has no business leaving files in the repository. */
+  const outDir = join(tmpdir(), `probe-quarantine-${process.pid}`);
   const dec = run('quarantine-decisions.ts',
-    [`--run=${innercap}`, `--apply=${ruleFile}`]);
-  check('the decisions tool recorded the file', dec.code === 0, dec.out.slice(-500));
-  /* The rule expands across every run, by design — a decision outlives the
-     run it was made against, which is why the key is (tab, source_row,
-     reason) and not the quarantine row's id. So this asserts the rule fired
-     and reached 50973, not a total: earlier sections of this file have left
-     NO_WAREHOUSE rows of their own, and on production it will reach every
-     row of the approved 53. */
-  check('and reports the rule expanding as far as row 50973',
-    /NO_WAREHOUSE -> \d+ rows \(\d+\.\.50973\)/.test(dec.out),
+    [`--run=${innercap}`, `--apply=${ruleFile}`, `--out=${outDir}`]);
+  check('the decisions tool recorded all four decisions',
+    /Recorded 4 decisions\./.test(dec.out), dec.out.slice(-500));
+  check('and expanded no rule over NO_WAREHOUSE',
+    !/NO_WAREHOUSE -> /.test(dec.out),
     dec.out.split('\n').filter((l) => l.includes('rule:')).join(' | '));
+  /* The command's exit code is the state of the gate, not whether it recorded
+     — it reports after applying and exits 1 while anything is still open. One
+     row is, deliberately, so 1 is the right answer and 0 would mean the seven
+     had been swept up after all. */
+  eq('and exits 1, because a row is still undecided', dec.code, 1);
+
+  eq('the zero-quantity row is excluded and creates no movement',
+    [(await one<any>(
+      `SELECT disposition FROM wh_quarantine_status
+        WHERE run_id = $1 AND source_row = 7052`, [innercap]))?.disposition,
+      (await one<any>(
+        `SELECT count(*)::int n FROM wh_movements
+          WHERE source_spreadsheet_id = $1 AND source_row = 7052`, [SHEET3]))!.n],
+    ['EXCLUDE', 0]);
+
+  /* The whole point of keeping the seven out of the file. */
+  eq('the quantity-bearing row is left undecided, neither imported nor excluded',
+    [(await one<any>(
+      `SELECT disposition FROM wh_quarantine_status
+        WHERE run_id = $1 AND source_row = 3256`, [innercap]))?.disposition ?? null,
+      (await one<any>(
+        `SELECT count(*)::int n FROM wh_movements
+          WHERE source_spreadsheet_id = $1 AND source_row = 3256`, [SHEET3]))!.n],
+    [null, 0]);
 
   eq('both rows carry the approved EXCLUDE disposition',
     (await query<any>(
@@ -547,10 +609,15 @@ async function main() {
         ORDER BY source_row`, [innercap, TAB]))
       .map((d: any) => [Number(d.source_row), d.disposition]),
     [[50972, 'EXCLUDE'], [50973, 'EXCLUDE']]);
-  eq('and no row of this run is left undecided',
-    (await one<any>(
-      `SELECT count(*)::int n FROM wh_quarantine_status
-        WHERE run_id = $1 AND disposition IS NULL`, [innercap]))!.n, 0);
+  /* One, and exactly one: the quantity-bearing row. Narrow decisions mean the
+     gate stays red until somebody decides it, which is the behaviour being
+     bought here — an undecided row is visible, not silently imported and not
+     silently excluded. */
+  eq('exactly one row of this run is left undecided, and it is the one with a quantity',
+    (await query<any>(
+      `SELECT source_row FROM wh_quarantine_status
+        WHERE run_id = $1 AND disposition IS NULL ORDER BY source_row`,
+      [innercap])).map((q: any) => Number(q.source_row)), [3256]);
 
   eq('the structural row\'s own decision still matches it',
     (await one<any>(
@@ -577,7 +644,99 @@ async function main() {
         WHERE source_row IN (50972, 50973) AND reason = 'NO_WAREHOUSE'
           AND decided_by = 'Probe Reviewer' AND btrim(rationale) <> ''`))!.n, 2);
 
+  /*
+   * What `expect` is for.
+   *
+   * A row number is a position in a live spreadsheet, not an identity. Insert
+   * one row above and every row below shifts: a decision written for a
+   * zero-quantity Cancelled row would land on whatever now occupies that
+   * position, and it would land silently, because the row number still
+   * matches something. The content check is what turns "row 7052" into "row
+   * 7052, and only if it is still the record I looked at" — and the quantity
+   * columns are pinned to empty precisely so that a row which has since
+   * acquired a quantity is refused rather than excluded.
+   */
+  await query(
+    `UPDATE wh_import_quarantine
+        SET cells = jsonb_set(cells, '{9}', '"5"')
+      WHERE run_id = $1 AND source_row = 7052`, [innercap]);
+
+  const driftFile = join(tmpdir(), `probe-drift-${process.pid}.json`);
+  writeFileSync(driftFile, JSON.stringify([{
+    tab: TAB, sourceRow: 7052, reason: 'NO_WAREHOUSE', disposition: 'EXCLUDE',
+    expect: expect7052,
+    rationale: 'The same decision, re-applied after the row changed under it.',
+    decidedBy: 'Probe Reviewer',
+  }]), 'utf8');
+
+  const drifted = run('quarantine-decisions.ts',
+    [`--run=${innercap}`, `--apply=${driftFile}`, `--out=${outDir}`]);
+  check('a decision whose row has changed is refused',
+    /Nothing was recorded\. The whole file is one transaction\./.test(drifted.out),
+    drifted.out.slice(-300));
+  check('and says the contents changed rather than blaming the row number',
+    /CONTENT CHANGED/.test(drifted.out) && /column 9/.test(drifted.out),
+    drifted.out.split('\n').filter((l) => l.trim()).slice(-4).join(' | '));
+  eq('nothing of this run was altered by the refusal',
+    (await one<any>(
+      `SELECT count(*)::int n FROM wh_quarantine_decisions
+        WHERE tab = $1 AND reason = 'NO_WAREHOUSE'
+          AND source_row IN (7052, 50972, 50973)`, [TAB]))!.n, 3);
+
   rmSync(ruleFile, { force: true });
+  rmSync(driftFile, { force: true });
+  rmSync(outDir, { recursive: true, force: true });
+
+  /* ============================================================ F ===== */
+  section('F. The approved decision file says what was approved');
+
+  /*
+   * A contract test over the real file, not a fixture.
+   *
+   * The scope of an exclusion is a business decision, and the file is where
+   * it is written down. A rule keyed on `Scarves Inventory / NO_WAREHOUSE`
+   * reads like one line and means 53 rows; only 46 of them are approved. That
+   * difference is invisible in the file unless something checks it, so this
+   * checks it.
+   */
+  const APPROVED_PENDING = [3256, 3258, 6377, 21866, 21867, 21868, 21869];
+  const decisionsFile = JSON.parse(readFileSync(
+    join(__dirname, '..', '..', '..', 'docs', 'warehouse-migration', 'review',
+      'quarantine-decisions.real-workbook.json'), 'utf8'));
+
+  const nowh = decisionsFile.filter(
+    (d: any) => d.tab === TAB && d.reason === 'NO_WAREHOUSE');
+  check('no blanket NO_WAREHOUSE rule exists',
+    !nowh.some((d: any) => d.sourceRow === undefined || d.sourceRow === null),
+    JSON.stringify(nowh.filter((d: any) => !d.sourceRow).map((d: any) => d.reason)));
+  eq('46 rows are excluded by name: 44 zero-quantity and the 2 transfer legs',
+    nowh.length, 46);
+  eq('every one of them is an EXCLUDE',
+    [...new Set(nowh.map((d: any) => d.disposition))], ['EXCLUDE']);
+
+  check('every one pins the record it was made about',
+    nowh.every((d: any) => d.expect && ['0', '1', '8', '9', '10', '12']
+      .every((k) => k in d.expect)),
+    JSON.stringify(nowh.find((d: any) => !d.expect)?.sourceRow ?? ''));
+  check('every one pins the warehouse column empty',
+    nowh.every((d: any) => d.expect['10'] === ''));
+
+  const zeroQty = nowh.filter((d: any) => d.expect['8'] === '' && d.expect['9'] === '');
+  eq('44 of them assert both quantity columns are empty', zeroQty.length, 44);
+  eq('and the other 2 are the transfer legs, pinned to their 147 units',
+    nowh.filter((d: any) => !(d.expect['8'] === '' && d.expect['9'] === ''))
+      .map((d: any) => [d.sourceRow, d.expect['8'], d.expect['9']])
+      .sort((a: any, b: any) => a[0] - b[0]),
+    [[50972, '', '147'], [50973, '147', '']]);
+
+  const decided = new Set(nowh.map((d: any) => d.sourceRow));
+  eq('not one of the 7 quantity-bearing rows is decided anywhere in the file',
+    APPROVED_PENDING.filter((r) => decided.has(r)), []);
+  check('and no decision anywhere else in the file names one of them',
+    !decisionsFile.some((d: any) => APPROVED_PENDING.includes(d.sourceRow)));
+
+  check('every decision in the file carries a rationale',
+    decisionsFile.every((d: any) => String(d.rationale ?? '').trim()));
 
   /* ------------------------------------------------------- teardown --- */
   await query(`DELETE FROM wh_movements WHERE source_spreadsheet_id = ANY($1::text[])`, [SHEETS]);

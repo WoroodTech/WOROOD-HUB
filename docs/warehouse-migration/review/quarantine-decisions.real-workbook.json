@@ -42,14 +42,744 @@
   },
   {
     "tab": "Scarves Inventory",
-    "reason": "NO_WAREHOUSE",
-    "disposition": "EXCLUDE",
-    "rationale": "Rule, not a row. 53 ledger rows name an item but no warehouse. A movement needs a place: wh_movements posts against (item, warehouse, location) and there is no place here to post to, so importing one would mean inventing the warehouse it happened in. The decisive evidence that excluding them is right rather than merely necessary is the sheet's own arithmetic: the Balance column reads 0 on all 53. 44 of them carry no quantity in either direction at all - 26 Cancelled, 3 Return, 2 Shortage & Over, 1 Receiving and 12 with no Tr. Kind. The 9 that do carry a quantity are three complete net-zero pairs typed on one date for one item with neither leg's warehouse filled in (rows 21866/21867 Rosee Pastel Square Silk 1 out 1 in; 21868/21869 Leopardess Printed Cotton 3 out 3 in; 50972/50973 Frappe Innercap Bamboo 147 out 147 in, Transfer, entered by Moataz) plus three Cancelled single rows of 1 unit each (3256 and 3258 Althea Printed Cotton, 6377 Oriana Printed Cotton). Because each pair nets to zero and each Cancelled row scores zero, dropping all 53 changes no warehouse total. Verified independently against the workbook's own ' Warehouses Summury' tab, which is SUMIF over this same ledger: 2,692 of 2,700 item-by-warehouse figures agree exactly, and not one of the five items above appears among the 8 that differ - those 8 are all the Innercap merge, where our single item equals the sum of the sheet's two rows. No valid historical movement is lost. DECIDED 2026-12-07 by WoRood, and this closes the only question that was left open in this group. The 147-unit Transfer pair (rows 50972/50973, Frappe Innercap Bamboo, entered by Moataz) is the largest quantity here and was put forward for a business decision because it could have been imported as a pair under IMPORT_AS if the two warehouses were known. They are not known. WoRood confirmed the exclusion rather than supply them, on the explicit instruction not to invent warehouse assignments, so the disposition stays EXCLUDE for all 53 rows including this pair. What is given up by that is the record that the transfer happened and which two places it moved between; what is not given up is any stock figure, because the pair nets to zero and the sheet's own Balance column reads 0 on both legs. The cells of both rows stay in wh_import_quarantine in full, so the movement is recoverable from the evidence if the two warehouses are ever established - an exclusion here is a decision not to guess, not a deletion."
-  },
-  {
-    "tab": "Scarves Inventory",
     "reason": "ITEM_EXCLUDED",
     "disposition": "EXCLUDE",
     "rationale": "Rule, not a row. One ledger row names an item already decided EXCLUDE in the ledger name mapping: 'Worood Gift Package Bag', which is packaging rather than stock the business sells or counts. The exclusion was decided once, against the item, and this row is that decision reaching the ledger. It is recorded here so the row is accounted for at the gate rather than being a number in a report. Nothing is imported; the cells stay in quarantine."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 1496,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "2-Aug-2026",
+      "1": "Peacock Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 1540,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "2-Aug-2026",
+      "1": "Sira Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 1611,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "2-Aug-2026",
+      "1": "Moon Dust Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 1761,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "2-Aug-2026",
+      "1": "Rosalie Blush Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 1762,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "2-Aug-2026",
+      "1": "Mariposa Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 1763,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "2-Aug-2026",
+      "1": "Frida Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 2309,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "3-Aug-2026",
+      "1": "Velora Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 3290,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "5-Aug-2026",
+      "1": "Sira Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Tarik"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7051,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "Frappe Plain Bamboo",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Hesin"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7052,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "Frappe Innercap Bamboo",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Hesin"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7053,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "Black  Plain Bamboo",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Hesin"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7054,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "Black  Innercap Bamboo",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Hesin"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7055,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "grey Sunny Days Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Hesin"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7056,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "Jumrah Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Hesin"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7057,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "Darya Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Hesin"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7058,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "Mariposa Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Hesin"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7065,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "Marshamllow Plain Bamboo",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": ""
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7066,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "Marshamllow Innercap Bamboo",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": ""
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7091,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "Peacock Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": ""
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7092,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "Velora Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": ""
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7191,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "Moon Dust Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": ""
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7192,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "Lime Shadows Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": ""
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 7193,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "16-Aug-2026",
+      "1": "Peacock Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": ""
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 15674,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "11-Sep-2026",
+      "1": "Moon rock Plain Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Receiving",
+      "14": ""
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 17821,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "17-Sep-2026",
+      "1": "Imperial Teal Plain Bamboo",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Return",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 17822,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "17-Sep-2026",
+      "1": "Imperial Teal Innercap Bamboo",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Return",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 27266,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "13-Oct-2026",
+      "1": "Oriana  Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "",
+      "14": ""
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 27664,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "14-Oct-2026",
+      "1": "Rosalie Blush Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 27665,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "14-Oct-2026",
+      "1": "Umbrea Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 28164,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "15-Oct-2026",
+      "1": "Velora Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 28674,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "17-Oct-2026",
+      "1": "Emerald Queen Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "",
+      "14": ""
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 30504,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "10/22/2026",
+      "1": "Mariposa Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Shortage & Over",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 30505,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "10/22/2026",
+      "1": "Mariposa Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Shortage & Over",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 31103,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "10/25/2026",
+      "1": "Rosalie Blush Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "",
+      "14": ""
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35704,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "11/5/2026",
+      "1": "Althea  Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 35705,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "11/5/2026",
+      "1": "Peacock Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 36092,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "11/8/2026",
+      "1": "Vanilla Innercap Bamboo",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Return",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 38074,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "11/12/2026",
+      "1": "Umbrea Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "Cancelled",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 40770,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "11/17/2026",
+      "1": "Marshamllow Plain Bamboo",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "",
+      "14": ""
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 43441,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "11/19/2026",
+      "1": "Rayan Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 48801,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "11/24/2026",
+      "1": "grey Sunny Days Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 51561,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "11/29/2026",
+      "1": "Rayan Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "",
+      "14": ""
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 52452,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "12/1/2026",
+      "1": "Lunara  Printed Cotton",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "",
+      "14": ""
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 53652,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "12/1/2026",
+      "1": "Walnut Plain Bamboo",
+      "8": "",
+      "9": "",
+      "10": "",
+      "12": "",
+      "14": "Moataz"
+    },
+    "rationale": "Approved individually, not as a policy over the reason. This row names an item and no warehouse, and carries no quantity in either direction: Stock In and Stock Out are both empty and the sheet's own Balance column reads 0. A movement needs a place to post against -- wh_movements.warehouse_id is NOT NULL and references wh_warehouses -- so this row could not become a movement even if one were attempted, and with both quantity columns empty it could not change a balance if it did. Excluding it therefore alters no stock figure anywhere. The cells stay in wh_import_quarantine in full, and the expect block below pins the item, date, both quantity columns, the empty warehouse, the kind and the clerk: if any of them changes -- most of all if a quantity appears -- this decision refuses rather than applying to a row it was not made about. DECIDED 2026-12-07 by WoRood, covering the 44 zero-quantity rows of this group and no others."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 50972,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "11/29/2026",
+      "1": "Frappe Innercap Bamboo",
+      "8": "",
+      "9": "147",
+      "10": "",
+      "12": "Transfer",
+      "14": "Moataz"
+    },
+    "rationale": "The 147-unit Innercap transfer, leg 1 of 2 (rows 50972 and 50973, Frappe Innercap Bamboo, 29 Nov 2026, entered by Moataz). 147 out on one leg and 147 in on the other, with neither leg naming a warehouse. It could have been imported as a pair under IMPORT_AS if the two warehouses were known. They are not, and WoRood confirmed the exclusion rather than supply them, on the explicit instruction not to invent warehouse assignments. What is given up is the record of which two places the stock moved between; what is not given up is any stock figure, because the pair nets to zero and the sheet's own Balance column reads 0 on both legs. Verified against the workbook's ' Warehouses Summury' tab, which is SUMIF over this same ledger: 2,692 of 2,700 item-by-warehouse figures agree exactly and this item is not among the 8 that differ. Both rows' cells stay in wh_import_quarantine in full, so the movement is recoverable from the evidence if the two warehouses are ever established -- an exclusion here is a decision not to guess, not a deletion. DECIDED 2026-12-07 by WoRood, as a row-level decision rather than a rule over NO_WAREHOUSE."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 50973,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "EXCLUDE",
+    "expect": {
+      "0": "11/29/2026",
+      "1": "Frappe Innercap Bamboo",
+      "8": "147",
+      "9": "",
+      "10": "",
+      "12": "Transfer",
+      "14": "Moataz"
+    },
+    "rationale": "The 147-unit Innercap transfer, leg 2 of 2 (rows 50972 and 50973, Frappe Innercap Bamboo, 29 Nov 2026, entered by Moataz). 147 out on one leg and 147 in on the other, with neither leg naming a warehouse. It could have been imported as a pair under IMPORT_AS if the two warehouses were known. They are not, and WoRood confirmed the exclusion rather than supply them, on the explicit instruction not to invent warehouse assignments. What is given up is the record of which two places the stock moved between; what is not given up is any stock figure, because the pair nets to zero and the sheet's own Balance column reads 0 on both legs. Verified against the workbook's ' Warehouses Summury' tab, which is SUMIF over this same ledger: 2,692 of 2,700 item-by-warehouse figures agree exactly and this item is not among the 8 that differ. Both rows' cells stay in wh_import_quarantine in full, so the movement is recoverable from the evidence if the two warehouses are ever established -- an exclusion here is a decision not to guess, not a deletion. DECIDED 2026-12-07 by WoRood, as a row-level decision rather than a rule over NO_WAREHOUSE."
   }
 ]
