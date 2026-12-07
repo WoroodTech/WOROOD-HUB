@@ -69,7 +69,11 @@ const SHEET2 = 'name-resolution-rebuild-sheet';
 /* Section E stages production's own row numbers, 50972 and 50973, so it needs
    a run nothing else has touched. */
 const SHEET3 = 'name-resolution-innercap-sheet';
+/* Section G is about a different tab with a different column order, so it
+   needs a run of its own too. */
+const SHEET4 = 'name-resolution-rolls-sheet';
 const TAB = 'Scarves Inventory';
+const ROLLS_TAB = 'Rolls Inventory';
 
 function run(script: string, args: string[]) {
   /* `shell: true` means the shell re-splits the arguments, so anything
@@ -112,12 +116,32 @@ function row(date: string, item: string, inQty: string, outQty: string,
   return c;
 }
 
+/**
+ * A `Rolls Inventory` row in that tab's own column order.
+ *
+ * A different order from the ledger's, which is the point: the decisions this
+ * fixture exercises pin columns 1, 2, 4, 5 and 8 — item name, carton, metres
+ * in, metres out and `Tr. Kind` — and those indices mean nothing without the
+ * tab they belong to.
+ */
+function rollRow(date: string, name: string, ctn: string,
+  metresIn: string, metresOut: string, kind: string) {
+  const c: string[] = new Array(17).fill('');
+  c[0] = date; c[1] = name; c[2] = ctn; c[4] = metresIn; c[5] = metresOut;
+  c[8] = kind;
+  /* Balance, TOTAL IN, TOTAL OUT, Month and Week: computed by the sheet, and
+     present on an otherwise empty row, which is half of why these rows are
+     staged at all. */
+  c[9] = '0'; c[13] = '0'; c[14] = '0'; c[15] = '12'; c[16] = '50';
+  return c;
+}
+
 async function main() {
   const db = (await one<any>('SELECT current_database() AS n'))!.n;
   console.log(`\nwarehouse-name-resolution   database ${db}`);
 
   /* ------------------------------------------------------- fixture ---- */
-  const SHEETS = [SHEET, SHEET2, SHEET3];
+  const SHEETS = [SHEET, SHEET2, SHEET3, SHEET4];
   await query(`DELETE FROM wh_movements WHERE source_spreadsheet_id = ANY($1::text[])`, [SHEETS]);
   await query(`DELETE FROM wh_import_quarantine WHERE run_id IN
                  (SELECT id FROM wh_import_runs WHERE spreadsheet_id = ANY($1::text[]))`, [SHEETS]);
@@ -445,12 +469,10 @@ async function main() {
    *
    * Section D proved a decision already in `wh_quarantine_decisions` survives
    * the rebuild. That is not how production gets there. On production that
-   * table is empty: the approved disposition lives in
-   * `review/quarantine-decisions.real-workbook.json` as a *rule* — tab
-   * `Scarves Inventory`, reason `NO_WAREHOUSE`, disposition `EXCLUDE`, no
-   * `sourceRow` — and `quarantine-decisions.ts` expands it to one row per
-   * matching quarantined row when the backfill's `quarantine` step runs,
-   * after the ledger.
+   * table is empty: the approved dispositions live in
+   * `review/quarantine-decisions.real-workbook.json`, one entry per row, and
+   * `quarantine-decisions.ts` records them when the backfill's `quarantine`
+   * step runs, after the ledger.
    *
    * Which makes the order load-bearing in a way worth proving rather than
    * asserting. Today those two rows are quarantined ITEM_NAME_UNRESOLVED,
@@ -767,11 +789,14 @@ async function main() {
     JSON.stringify(nowh.find(
       (d: any) => String(d.rationale ?? '').trim().length <= 40)?.sourceRow ?? ''));
 
-  /* Everything else in the file is untouched by this change: the five rules
-     and the one structural row that were there before. */
-  eq('the unrelated decisions are still there, and still rules',
+  /* Everything that was in the file before this work is untouched by it: the
+     five rules and the one structural row. The rolls rows added on 7 December
+     are Section G's business, so they are excluded here by name rather than
+     by letting this assertion quietly widen. */
+  eq('the decisions that were there before are unchanged',
     decisionsFile
       .filter((d: any) => !(d.tab === TAB && d.reason === 'NO_WAREHOUSE'))
+      .filter((d: any) => !(d.tab === 'Rolls Inventory' && d.sourceRow !== undefined))
       .map((d: any) => [d.tab, d.reason, d.sourceRow ?? null]),
     [['Workshop', 'WORKSHOP_UNUSED_SERIAL', null],
       ['Rolls Inventory', 'ROLL_SPLIT_BETWEEN_JOB_ORDERS', null],
@@ -782,6 +807,186 @@ async function main() {
 
   check('every decision in the file carries a rationale',
     decisionsFile.every((d: any) => String(d.rationale ?? '').trim()));
+
+  /* ============================================================ G ===== */
+  section('G. The six Rolls Inventory rows of 7 December');
+
+  /*
+   * A different tab, a different column order, and a disposition that does
+   * NOT close the gate.
+   *
+   * The 7-December extract picked up six rows at the foot of `Rolls
+   * Inventory`: five with a date and nothing else, and one naming a real roll
+   * with no transaction on it. The sixth was deferred first, because `Tr.
+   * Kind` is the column that says what a row is and the workbook could not
+   * settle which it was; it was then judged an abandoned entry and settled
+   * as what it is, rather than as a movement nobody can evidence.
+   *
+   * So all six settle now. What this section pins is that they settle one
+   * row at a time, on a date none of them names, and that completing any of
+   * those rows takes the decision back off it. That `DEFER` does not close
+   * the gate is `warehouse-reconcile`'s assertion, and still holds.
+   */
+  const rolls = (await one<any>(
+    `INSERT INTO wh_import_runs (source, spreadsheet_id)
+     VALUES ('production', $1) RETURNING id`, [SHEET4]))!.id;
+
+  /*
+   * Deliberately NOT the date production staged.
+   *
+   * The real decisions pin columns 1, 2, 4, 5 and 8 and leave column 0 out,
+   * because the date on these rows may be computed by the sheet rather than
+   * typed. Staging a different date is how that claim gets tested rather
+   * than asserted: if the decisions pinned the date, every assertion below
+   * would fail.
+   */
+  await query(
+    `INSERT INTO wh_import_quarantine (run_id, tab, source_row, reason, detail, cells)
+     VALUES ($1,$2,900,'ROLL_UNKNOWN_KIND',$3::jsonb,$4::jsonb),
+            ($1,$2,901,'ROLL_ROW_NO_NAME',$5::jsonb,$6::jsonb),
+            ($1,$2,902,'ROLL_ROW_NO_NAME',$5::jsonb,$6::jsonb),
+            ($1,$2,903,'ROLL_ROW_NO_NAME',$5::jsonb,$6::jsonb),
+            ($1,$2,904,'ROLL_ROW_NO_NAME',$5::jsonb,$6::jsonb),
+            ($1,$2,905,'ROLL_ROW_NO_NAME',$5::jsonb,$6::jsonb)`,
+    [rolls, ROLLS_TAB,
+      JSON.stringify({ kind: '', name: 'Espresso Plain Bamboo Roll' }),
+      JSON.stringify(rollRow('9-December-2026', 'Espresso Plain Bamboo Roll',
+        '', '', '', '')),
+      JSON.stringify({ kind: '' }),
+      JSON.stringify(rollRow('9-December-2026', '', '', '', '', ''))]);
+
+  /* The real file's six entries, in their real shape. */
+  const rollsFile = join(tmpdir(), `probe-rolls-${process.pid}.json`);
+  const emptyRoll = { '1': '', '2': '', '4': '', '5': '', '8': '' };
+  writeFileSync(rollsFile, JSON.stringify([
+    {
+      /* The one that names a roll: its expect block pins that name, where
+         the other five pin an empty cell. */
+      tab: ROLLS_TAB, sourceRow: 900, reason: 'ROLL_UNKNOWN_KIND',
+      disposition: 'STRUCTURAL_ROW',
+      expect: { ...emptyRoll, '1': 'Espresso Plain Bamboo Roll' },
+      rationale: 'Probe mirror of the abandoned entry: it names a real roll '
+        + 'and carries no transaction, and no receipt or issue can be '
+        + 'evidenced for it.',
+      decidedBy: 'Probe Reviewer',
+    },
+    ...[901, 902, 903, 904, 905].map((sourceRow) => ({
+      tab: ROLLS_TAB, sourceRow, reason: 'ROLL_ROW_NO_NAME',
+      disposition: 'STRUCTURAL_ROW', expect: emptyRoll,
+      rationale: 'Probe mirror of a date-stamped empty row: sheet furniture, '
+        + 'not an event.',
+      decidedBy: 'Probe Reviewer',
+    })),
+  ]), 'utf8');
+
+  const outRolls = join(tmpdir(), `probe-rolls-out-${process.pid}`);
+  const rdec = run('quarantine-decisions.ts',
+    [`--run=${rolls}`, `--apply=${rollsFile}`, `--out=${outRolls}`]);
+  check('all six decisions are recorded, on a date none of them pins',
+    /Recorded 6 decisions\./.test(rdec.out), rdec.out.slice(-500));
+  check('and no rule is expanded over either rolls reason',
+    !/ROLL_ROW_NO_NAME -> /.test(rdec.out)
+    && !/ROLL_UNKNOWN_KIND -> /.test(rdec.out),
+    rdec.out.split('\n').filter((l) => l.includes('rule:')).join(' | '));
+
+  eq('all six rows are settled, one decision each',
+    (await query<any>(
+      `SELECT source_row, disposition, settled FROM wh_quarantine_status
+        WHERE run_id = $1 AND source_row BETWEEN 900 AND 905
+        ORDER BY source_row`, [rolls]))
+      .map((r: any) => [Number(r.source_row), r.disposition, r.settled]),
+    [900, 901, 902, 903, 904, 905].map((n) => [n, 'STRUCTURAL_ROW', true]));
+  check('nothing of this run is outstanding',
+    /6 quarantined rows, 6 settled, 0 outstanding\./.test(rdec.out),
+    rdec.out.split('\n').filter((l) => l.includes('outstanding')).join(' | '));
+  eq('and the command exits 0', rdec.code, 0);
+
+  /* Nothing on this tab can become stock, whatever is decided about it. */
+  eq('no movement exists for any of the six',
+    (await one<any>(
+      `SELECT count(*)::int n FROM wh_movements
+        WHERE source_spreadsheet_id = $1`, [SHEET4]))!.n, 0);
+
+  /*
+   * Why the quantity and kind columns are pinned.
+   *
+   * This row was settled as abandoned. If somebody comes back and finishes
+   * it, the decision must stop applying — `STRUCTURAL_ROW` recorded against
+   * an empty row says nothing about the receipt that row has since become,
+   * and settling a real movement as sheet furniture would lose it silently.
+   */
+  await query(
+    `UPDATE wh_import_quarantine
+        SET cells = jsonb_set(jsonb_set(cells, '{8}', '"Receiving"'),
+                              '{4}', '"180"')
+      WHERE run_id = $1 AND source_row = 900`, [rolls]);
+  const rdrift = run('quarantine-decisions.ts',
+    [`--run=${rolls}`, `--apply=${rollsFile}`, `--out=${outRolls}`]);
+  check('a settled row that has since been completed is refused',
+    /Nothing was recorded\. The whole file is one transaction\./.test(rdrift.out)
+    && /CONTENT CHANGED/.test(rdrift.out),
+    rdrift.out.slice(-400));
+  check('and it names the kind and the metres, not the row number',
+    /column 8/.test(rdrift.out) && /column 4/.test(rdrift.out),
+    rdrift.out.split('\n').filter((l) => l.includes('column')).join(' | '));
+  eq('and the five settled rows are untouched by the refusal',
+    (await one<any>(
+      `SELECT count(*)::int n FROM wh_quarantine_decisions
+        WHERE tab = $1 AND reason = 'ROLL_ROW_NO_NAME'
+          AND decided_by = 'Probe Reviewer'`, [ROLLS_TAB]))!.n, 5);
+
+  rmSync(rollsFile, { force: true });
+  rmSync(outRolls, { recursive: true, force: true });
+
+  /* ------------------------------------------------------------------- */
+  /*
+   * And the same contract over the committed file, as Section F does for the
+   * ledger's rows: six row-scoped entries, no rule, and the date left out.
+   */
+  const rollsDecisions = decisionsFile.filter((d: any) => d.tab === ROLLS_TAB);
+  eq('the file carries exactly two rolls rules and six rolls rows',
+    [rollsDecisions.filter((d: any) => d.sourceRow === undefined).length,
+      rollsDecisions.filter((d: any) => d.sourceRow !== undefined).length],
+    [2, 6]);
+  eq('the two rules are the ones that were already there',
+    rollsDecisions.filter((d: any) => d.sourceRow === undefined)
+      .map((d: any) => [d.reason, d.disposition]),
+    [['ROLL_SPLIT_BETWEEN_JOB_ORDERS', 'NOTED_ON_RECORD'],
+      ['ROLL_DRAW_NOT_IN_STOCK', 'NOTED_ON_RECORD']]);
+  eq('all six are STRUCTURAL_ROW, under the reason each was parked for',
+    rollsDecisions.filter((d: any) => d.sourceRow !== undefined)
+      .map((d: any) => [d.sourceRow, d.reason, d.disposition])
+      .sort((a: any, b: any) => a[0] - b[0]),
+    [[900, 'ROLL_UNKNOWN_KIND', 'STRUCTURAL_ROW'],
+      ...[901, 902, 903, 904, 905].map(
+        (n) => [n, 'ROLL_ROW_NO_NAME', 'STRUCTURAL_ROW'])]);
+  /* Nothing in the file may quietly hold the gate open. */
+  eq('and no decision anywhere in the file defers',
+    decisionsFile.filter((d: any) => d.disposition === 'DEFER'), []);
+
+  const rowScoped = rollsDecisions.filter((d: any) => d.sourceRow !== undefined);
+  check('each pins the item name, carton, both metre columns and the kind',
+    rowScoped.every((d: any) => d.expect
+      && ['1', '2', '4', '5', '8'].every((k) => k in d.expect)),
+    JSON.stringify(rowScoped.find((d: any) => !d.expect)?.sourceRow ?? ''));
+  /* The one that would have been wrong to pin. */
+  check('and not one of them pins the date column',
+    rowScoped.every((d: any) => !('0' in d.expect)),
+    JSON.stringify(rowScoped.filter((d: any) => '0' in d.expect)
+      .map((d: any) => d.sourceRow)));
+  check('the five empty rows assert every pinned column is empty',
+    rowScoped.filter((d: any) => d.sourceRow !== 900)
+      .every((d: any) => ['1', '2', '4', '5', '8']
+        .every((k) => d.expect[k] === '')));
+  eq('and the one naming a roll asserts that name and nothing else',
+    rowScoped.filter((d: any) => d.sourceRow === 900)
+      .map((d: any) => d.expect),
+    [{ '1': 'Espresso Plain Bamboo Roll', '2': '', '4': '', '5': '', '8': '' }]);
+  /* The rationale has to carry the evidence, because the row is settled on
+     the absence of a transaction rather than on the presence of one. */
+  check('its rationale records why neither reading could be evidenced',
+    /WS0439/.test(rowScoped.find((d: any) => d.sourceRow === 900).rationale)
+    && /801/.test(rowScoped.find((d: any) => d.sourceRow === 900).rationale));
 
   /* ------------------------------------------------------- teardown --- */
   await query(`DELETE FROM wh_movements WHERE source_spreadsheet_id = ANY($1::text[])`, [SHEETS]);

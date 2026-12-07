@@ -156,9 +156,31 @@ async function main() {
             WHERE run_id = $1 AND tab = $2 AND source_row > $3`
           + (src.only ? ` AND ${src.only}` : ''),
           [run.id, src.tab, src.headerRow ?? 1]))!.n);
+        /*
+         * The parked count has to be over the SAME set of rows the staged
+         * count is, or the arithmetic is comparing two different things.
+         *
+         * `wh_rolls` is the case that proves it. Its staged side is filtered
+         * -- only a `Receiving` row was ever going to become a roll -- while
+         * the parked side counted every quarantined row on the tab. A row
+         * with no `Tr. Kind` is in neither the staged set nor the domain, so
+         * counting it as parked made the equation short by exactly the
+         * number of such rows and reported a loss that had not happened.
+         *
+         * It went unnoticed because the Real workbook had never had one:
+         * `ROLL_ROW_NO_NAME` first fired on 7 December 2026, on five
+         * date-stamped empty rows at the foot of the tab, and the check
+         * immediately read `522 staged, 522 loaded, 5 quarantined`.
+         */
         const p = Number((await one<any>(
-          `SELECT COUNT(*)::int n FROM wh_import_quarantine
-            WHERE run_id = $1 AND tab = $2 AND NOT (reason = ANY($3))`,
+          `SELECT COUNT(*)::int n FROM wh_import_quarantine q
+            WHERE q.run_id = $1 AND q.tab = $2 AND NOT (q.reason = ANY($3))`
+          + (src.only
+            ? ` AND EXISTS (SELECT 1 FROM wh_import_rows r
+                             WHERE r.run_id = q.run_id AND r.tab = q.tab
+                               AND r.source_row = q.source_row
+                               AND ${src.only})`
+            : ''),
           [run.id, src.tab, ADVISORY_REASONS]))!.n);
         staged += n; parked += p;
         if (n || p) seen.push(src.tab);

@@ -190,6 +190,67 @@ async function main() {
     await query(`DELETE FROM wh_import_rows WHERE run_id = $1`, [run]);
   }
 
+  await section('A quarantined row that was never going to be a roll');
+  {
+    /*
+     * The arithmetic has to compare like with like.
+     *
+     * `wh_rolls` is built only from `Rolls Inventory` rows whose `Tr. Kind`
+     * reads `Receiving`, so that is what the staged side counts. A row with
+     * no kind at all is not in that set and never could be — counting it on
+     * the parked side made the check report a shortfall of exactly the
+     * number of such rows, which reads as data loss and is not.
+     *
+     * The Real workbook had never had one until 7 December 2026, when five
+     * date-stamped empty rows appeared at the foot of the tab and the check
+     * immediately said `522 staged, 522 loaded, 5 quarantined`.
+     */
+    const receiving = (ctn: string) => JSON.stringify(
+      ['1-Jan-2026', 'Probe Roll', ctn, '', '100', '', 'Bamboo', '',
+        'Receiving', '0', 'Probe Clerk', '', '', '0', '0', '1', '1']);
+    /* A date and nothing else: no name, no carton, no metres, no kind. */
+    const nameless = JSON.stringify(
+      ['9-Dec-2026', '', '', '', '', '', '', '', '', '0', '', '', '',
+        '0', '0', '12', '50']);
+
+    await query(
+      `INSERT INTO wh_import_rows (run_id, tab, source_row, cells)
+       VALUES ($1,'Rolls Inventory',3,$2::jsonb),
+              ($1,'Rolls Inventory',4,$3::jsonb)`,
+      [run, receiving('1'), nameless]);
+    /* One roll for the one Receiving row, as the transform would build it. */
+    await query(
+      `INSERT INTO wh_rolls (roll_no, metres, status, legacy_source_row)
+       VALUES ('PROBE-CTN1', 100, 'In stock', 3)`);
+    await query(
+      `INSERT INTO wh_import_quarantine (run_id, tab, source_row, reason, cells)
+       VALUES ($1,'Rolls Inventory',4,'ROLL_ROW_NO_NAME',$2::jsonb)`,
+      [run, nameless]);
+
+    const { out } = reconcile();
+    check('row accounting passes: the nameless row is not a missing roll',
+      checkIs(out, 'Row accounting', 'PASS'),
+      out.slice(out.indexOf('Row accounting'),
+        out.indexOf('Row accounting') + 300));
+
+    /* And the check has not simply stopped counting: a Receiving row that
+       really did go missing must still be caught. */
+    await query(
+      `INSERT INTO wh_import_rows (run_id, tab, source_row, cells)
+       VALUES ($1,'Rolls Inventory',5,$2::jsonb)`, [run, receiving('2')]);
+    const after = reconcile();
+    check('but a Receiving row in neither place still fails',
+      checkIs(after.out, 'Row accounting', 'FAIL'),
+      after.out.slice(after.out.indexOf('Row accounting'),
+        after.out.indexOf('Row accounting') + 300));
+    check('and it names the roll table, not the nameless row',
+      after.out.includes('wh_rolls') && after.out.includes('unaccounted'));
+
+    await query(`DELETE FROM wh_import_quarantine WHERE run_id = $1`, [run]);
+    await query(`DELETE FROM wh_import_rows WHERE run_id = $1`, [run]);
+    await query(`DELETE FROM wh_rolls WHERE roll_no = 'PROBE-CTN1'`);
+  }
+
   await section('A serial counter that would hand out a number twice');
   {
     await query(
