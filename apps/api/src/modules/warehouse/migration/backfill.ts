@@ -123,7 +123,11 @@ const STEPS: Step[] = [
   {
     name: 'names',
     file: 'item-name-mapping.ts',
-    args: () => ['--apply-confirmed'],
+    /* `--run=` decides which table the decisions are written to, because a
+       rehearsal's are kept apart from the real ones. Without it the command
+       falls back to the newest run, which is right only by luck. */
+    args: (o) => ['--apply-confirmed',
+      ...(o.runId ? [`--run=${o.runId}`] : [])],
     what: 'map the ledger\'s item names onto the catalogue',
   },
   {
@@ -146,7 +150,8 @@ const STEPS: Step[] = [
     /* A second pass, and not a belt-and-braces one: the first pass runs
        before the Items tab has contributed its aliases, so names that only
        that tab can resolve are still unmapped when it finishes. */
-    args: () => ['--apply-confirmed'],
+    args: (o) => ['--apply-confirmed',
+      ...(o.runId ? [`--run=${o.runId}`] : [])],
     what: 'map the names the Items tab has only now made resolvable',
   },
   {

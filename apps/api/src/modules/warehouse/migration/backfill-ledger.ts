@@ -93,6 +93,24 @@ type Skip =
   | 'BAD_DATE'
   | 'ALREADY_IMPORTED';
 
+/**
+ * The quarantine reasons this command owns, and nothing else's.
+ *
+ * `extract.ts`, `transform.ts` and `transform-qc.ts` all park rows of their
+ * own under their own reasons, sometimes on the very same source row. The
+ * rebuild below deletes before it writes, so the set it is allowed to delete
+ * has to be stated rather than inferred — a rebuild that cleared the whole
+ * tab would take the extractor's findings with it.
+ *
+ * `ALREADY_IMPORTED` is absent because it is never parked: it is a re-run
+ * resuming, not a row with a question against it.
+ */
+const LEDGER_REASONS: Skip[] = [
+  'NO_ITEM_NAME', 'ITEM_NAME_UNRESOLVED', 'ITEM_EXCLUDED', 'NO_QUANTITY',
+  'BAD_QUANTITY', 'NEGATIVE_QUANTITY', 'BOTH_DIRECTIONS', 'UNKNOWN_WAREHOUSE',
+  'UNKNOWN_LOCATION', 'WAREHOUSE_OUT_OF_SCOPE', 'NO_WAREHOUSE', 'BAD_DATE',
+];
+
 interface Candidate {
   tab: string;
   sourceRow: number;
@@ -357,7 +375,20 @@ async function main() {
     `SELECT legacy_name, decision, item_id FROM ${mapTable}`)) {
     byName.set(norm(r.legacy_name), { itemId: r.item_id, decision: r.decision });
   }
-  /* Decisions recorded against a name, including items created for history. */
+  /*
+   * Decisions recorded against a name, including items created for history.
+   *
+   * `create-historical-items` carries out both CREATE_RETIRED and
+   * CREATE_UNSKUED, and both write the ledger name onto the new item as
+   * `legacy_item_name` — that is the only handle either one has, because a
+   * CREATE_UNSKUED item has no SKU by definition. So both resolve the same
+   * way and the join must name both.
+   *
+   * Matching only CREATE_RETIRED here is what made every CREATE_UNSKUED name
+   * report "decided CREATE_UNSKUED but has no item" and fall out as
+   * ITEM_EXCLUDED, while the item it names was sitting in `cat_items` the
+   * whole time.
+   */
   for (const r of await query<any>(
     `SELECT d.ledger_name, d.decision,
             COALESCE(bysku.id, bycreated.id) AS item_id
@@ -365,7 +396,8 @@ async function main() {
        LEFT JOIN cat_items bysku ON d.sku IS NOT NULL
              AND lower(bysku.sku) = lower(d.sku)
              AND bysku.merged_into IS NULL AND bysku.excluded_at IS NULL
-       LEFT JOIN cat_items bycreated ON d.decision = 'CREATE_RETIRED'
+       LEFT JOIN cat_items bycreated
+             ON d.decision IN ('CREATE_RETIRED', 'CREATE_UNSKUED')
              AND lower(bycreated.legacy_item_name) = lower(d.ledger_name)
              AND bycreated.merged_into IS NULL AND bycreated.excluded_at IS NULL`)) {
     if (!byName.has(norm(r.ledger_name)) || r.item_id) {
@@ -840,28 +872,75 @@ async function main() {
    * is how 146 skipped ledger rows sat outside the gate while it read
    * "0 undecided".
    *
-   * `ALREADY_IMPORTED` is left out on purpose: that is a re-run resuming,
-   * not a row with a question against it.
+   * ## Why this rebuilds rather than tops up
    *
-   * Idempotent, so a re-run does not stack duplicates.
+   * This used to be an insert guarded by NOT EXISTS: idempotent, so a re-run
+   * could not stack duplicates, but it could never take a row away either.
+   * That is only harmless while a re-run skips the same rows as the run
+   * before it. The moment a re-run resolves something the previous one could
+   * not -- which is exactly what fixing the two resolver defects does -- the
+   * old quarantine row stays behind describing a row that is now sitting in
+   * `wh_movements`. 56,061 such rows would have survived the recovery, the
+   * reconciliation gate counts quarantine, and it would have blocked on
+   * rows that no longer had anything wrong with them.
+   *
+   * So the rows this invocation actually looked at have their ledger-side
+   * quarantine cleared and rewritten from what it just found. Four things
+   * bound the delete, and each one is load-bearing:
+   *
+   *   run_id      another run's findings are not this run's to discard
+   *   tab         a tab this invocation did not select is not its business
+   *   source_row  only rows it evaluated; `--warehouses` can narrow the set
+   *   reason      only LEDGER_REASONS, so the extractor's and the transform's
+   *               rows on the same source row survive untouched
+   *
+   * `wh_quarantine_decisions` is keyed by (tab, source_row, reason) and holds
+   * no foreign key into this table, so a decision already taken -- the
+   * NO_WAREHOUSE rule covering the 147-unit Innercap transfer among them --
+   * cannot be orphaned by a rebuild. The row comes back under the same
+   * reason, carrying the same cells, and the decision still finds it.
+   *
+   * Delete and insert go in one transaction so a failure leaves the previous
+   * state rather than a half-rebuilt one, and the whole operation is safe to
+   * retry: running it again recomputes the same answer from the same rows.
    */
   const toPark = skippedAll.filter((c) => c.skip !== 'ALREADY_IMPORTED');
-  for (const c of toPark) {
-    await query(
-      `INSERT INTO wh_import_quarantine
-         (run_id, tab, source_row, reason, detail, cells)
-       SELECT $1, $2, $3, $4, $5::jsonb, $6::jsonb
-        WHERE NOT EXISTS (
-          SELECT 1 FROM wh_import_quarantine
-           WHERE tab = $2 AND source_row = $3 AND reason = $4)`,
-      [run.id, c.tab, c.sourceRow, c.skip,
-        JSON.stringify({ item: c.itemName || null, detail: c.detail ?? null,
-          qtyIn: c.qtyIn, qtyOut: c.qtyOut }),
-        JSON.stringify(c.cells)]);
+
+  /* Every row evaluated, skipped or not. A row that imported this time is
+     the whole point: its stale quarantine is what has to go. */
+  const evaluated = new Map<string, number[]>();
+  for (const c of candidates) {
+    const list = evaluated.get(c.tab);
+    if (list) list.push(c.sourceRow);
+    else evaluated.set(c.tab, [c.sourceRow]);
   }
-  if (toPark.length) {
-    console.log(`  ${toPark.length} skipped row(s) parked in quarantine `
-      + 'for a decision.');
+
+  let cleared = 0;
+  await tx(async (client) => {
+    for (const [tab, rowNumbers] of evaluated) {
+      const gone = await client.query(
+        `DELETE FROM wh_import_quarantine
+          WHERE run_id = $1 AND tab = $2
+            AND reason = ANY($3::text[]) AND source_row = ANY($4::int[])`,
+        [run.id, tab, LEDGER_REASONS, rowNumbers]);
+      cleared += gone.rowCount ?? 0;
+    }
+    for (const c of toPark) {
+      await client.query(
+        `INSERT INTO wh_import_quarantine
+           (run_id, tab, source_row, reason, detail, cells)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb)`,
+        [run.id, c.tab, c.sourceRow, c.skip,
+          JSON.stringify({ item: c.itemName || null, detail: c.detail ?? null,
+            qtyIn: c.qtyIn, qtyOut: c.qtyOut }),
+          JSON.stringify(c.cells)]);
+    }
+  });
+  console.log(`  quarantine rebuilt for this run: ${cleared} ledger row(s) `
+    + `cleared, ${toPark.length} parked for a decision.`);
+  if (cleared > toPark.length) {
+    console.log(`  ${cleared - toPark.length} row(s) that were quarantined `
+      + 'before no longer need a decision.');
   }
 
   let written = 0, failed = 0;
