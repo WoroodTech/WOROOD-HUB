@@ -17,6 +17,28 @@ See `BACKFILL_RUNBOOK.md` § "It cannot write to the spreadsheet".
 
 ---
 
+## Where this stands — 2026-12-08
+
+**Steps 1 to 8 are done.** The backfill ran on production on 8 December and
+the reconciliation gate came back `10 passed, 0 failed, 0 blocked — CLEAN`, on
+56,434 movements and 2,301 balance rows, with 868 quarantined rows all
+settled and none outstanding. The read path has been compared against the Real
+workbook and agrees at 2,288 of 2,299 places, the rest being the delta window
+and one approved exclusion. The figures and the evidence are in
+`review/NAME-RESOLUTION-FIX.md` §6 and §7.
+
+All three Warehouse switches are **absent** from `api.env`. The application
+still reads and writes Google Sheets exactly as it did before.
+
+**What is left is steps 9 to 15, and step 9 is the blocker.** The Real
+workbook is in active daily use — rows dated `12/8/2026` were being entered
+while the comparison above was running. The freeze has to be arranged with the
+warehouse team before the delta can be taken, because anything entered after
+the final extract is lost. Nothing in the remaining sequence is safe to start
+without it.
+
+---
+
 ## The map
 
 | # | step | changes production data? | reversible? |
@@ -50,6 +72,19 @@ Two things the rest of this depends on:
 - **`WAREHOUSE_SA_KEY_B64` is already in `/etc/worood-hub/api.env`.** The
   backfill reads the workbook with the same service account the application
   uses. Nothing new has to be issued.
+- **The server's `api.env` names the *Test* workbook.**
+  `WAREHOUSE_SPREADSHEET_ID` on production is `1JmOjN6x…`, which is where the
+  application has always run. The workbook this migration imports is the
+  **Real** one, `1887QJM7…`. Every command below therefore sets
+  `WAREHOUSE_SPREADSHEET_ID` explicitly — `backfill.js` takes it from the
+  environment and has no `--spreadsheet=` of its own, so an invocation that
+  omits it extracts the wrong document. `delta.ts` refuses to compare two runs
+  that read different workbooks, which turns that mistake into a stop rather
+  than a corruption, but do not rely on it.
+
+  After step 13 neither workbook is read or written and the setting stops
+  mattering.
+
 - **`JWT_SECRET` is not touched by any of this.** Nothing below reads or
   writes it.
 
@@ -176,6 +211,7 @@ sudo install -d -o worood -g worood -m 0750 /srv/backfill
 cd /srv/worood-hub/current/api
 
 sudo -u worood env ENV_FILE=/etc/worood-hub/api.env \
+  WAREHOUSE_SPREADSHEET_ID=1887QJM7Y-rDp5Mm26yvfZRy7UI-dyFtuRAG5mPO8rHQ \
   node modules/warehouse/migration/backfill.js \
     --sku-files=/srv/import/products_with_sku.csv,/srv/import/skus-sheet1.tsv,/srv/import/skus-sheet2.tsv \
     --decisions=/opt/worood-hub/docs/warehouse-migration/review/quarantine-decisions.real-workbook.json \
@@ -321,6 +357,7 @@ cd /srv/worood-hub/current/api
 OUT=/srv/backfill/$(date -u +%Y%m%dT%H%MZ)
 
 sudo -u worood env ENV_FILE=/etc/worood-hub/api.env \
+  WAREHOUSE_SPREADSHEET_ID=1887QJM7Y-rDp5Mm26yvfZRy7UI-dyFtuRAG5mPO8rHQ \
   node modules/warehouse/migration/backfill.js --apply --confirm-production \
     --sku-files=/srv/import/products_with_sku.csv,/srv/import/skus-sheet1.tsv,/srv/import/skus-sheet2.tsv \
     --decisions=/opt/worood-hub/docs/warehouse-migration/review/quarantine-decisions.real-workbook.json \
@@ -363,6 +400,7 @@ full output of the step that failed, fix the cause, and resume:
 
 ```bash
 sudo -u worood env ENV_FILE=/etc/worood-hub/api.env \
+  WAREHOUSE_SPREADSHEET_ID=1887QJM7Y-rDp5Mm26yvfZRy7UI-dyFtuRAG5mPO8rHQ \
   node modules/warehouse/migration/backfill.js --apply --confirm-production \
     --from=<step-name> --run=<the import run id the extract printed> \
     --sku-files=... --decisions=... --decided-by="..." --out="$OUT"
@@ -468,41 +506,58 @@ driving.
 
 ---
 
-## 8. Read comparison, for an agreed period
+## 8. Read comparison — done, and not the way this file first described it
 
-**Where:** on the server.
-**Changes production data:** no. Comparison reads PostgreSQL beside each
-Warehouse read, logs disagreements and **throws the PostgreSQL answer away**.
-Google Sheets still answers every request. It cannot affect a response.
+**Where:** off the server, read-only on both sides.
+**Changes production data:** no.
 
-```bash
-sudo sed -i 's/^WAREHOUSE_READ_COMPARE=.*/WAREHOUSE_READ_COMPARE=on/' /etc/worood-hub/api.env
-grep -E '^WAREHOUSE_READ_COMPARE=' /etc/worood-hub/api.env   # must read exactly: on
-sudo systemctl restart worood-hub-api
-curl -fsS --max-time 3 http://127.0.0.1:3000/api/v1/health
-```
+**The live switch is not the gate on this deployment, and cannot be.**
+`WAREHOUSE_READ_COMPARE=on` compares PostgreSQL against whatever workbook the
+application is pointed at, and that is the **Test** workbook. Comparing the
+migrated Real-workbook data against a different document makes every figure
+disagree, so "zero unexplained mismatches" would be unreachable and
+meaningless. It was switched on 2026-12-08, confirmed to start cleanly, and
+switched back off; all three switches are absent from `api.env` again.
 
-If the line is absent rather than empty, append it instead of substituting.
-The value is the literal string **`on`** — not `1`, not `true`.
-
-**Expect** in the log, once, at startup:
+The comparison that carries the evidence is `compare-test-sheet.ts`, pointed
+at the **Real** workbook and at a copy of the post-backfill database:
 
 ```bash
-journalctl -u worood-hub-api -n 50 | grep warehouse.read.compare.enabled
+# on a machine whose DATABASE_URL is a non-production copy of production
+DATABASE_URL=postgresql://.../wh_prod_rehearsal WAREHOUSE_SPREADSHEET_ID=1887QJM7Y-rDp5Mm26yvfZRy7UI-dyFtuRAG5mPO8rHQ   npx tsx src/modules/warehouse/migration/compare-test-sheet.ts --json=out.json
 ```
 
-Then watch for findings over the agreed period:
+Both sides are read-only by construction: the spreadsheet client is built
+with `readOnly`, and every append and write path calls `refuseIfReadOnly`
+before it touches Google. PostgreSQL is read in a read-only transaction. The
+command refuses a production-named database outright.
 
-```bash
-journalctl -u worood-hub-api --since '1 hour ago' | grep -i 'warehouse.read.compare'
+**Result, 2026-12-08** — balances, every place an item sits, after mapping
+each ledger name to the canonical item it was merged into:
+
+```
+  2,288 places agree exactly
+     11 differ        — every one PostgreSQL = sheet + 1, at WH-02
+      1 sheet-only    — Worood Gift Package Bag, 11 units, the approved EXCLUDE
+      0 PostgreSQL-only
 ```
 
-**Expect:** rolled-up summaries, and **zero unexplained mismatches**. Known
-and declared differences are documented in `SOURCE_OF_TRUTH.md`; anything not
-on that list is a finding and step 12 waits for it.
+Warehouse totals are identical on both sides, warehouse by warehouse.
 
-To turn it off at any time: set the value back to empty and restart. It is
-free to leave on and free to stop.
+The eleven are **the delta window, not defects**: sales entered into the Real
+workbook after the 7 December extract. The live tab now runs to row 60,003
+against the 57,090 staged, its newest rows are dated `12/8/2026`, and the
+sheet has reached patch 6662 where the import stopped at 6655. Step 10 is
+what collects them.
+
+Everything else the tool reported is item naming (ledger name against
+canonical catalogue name), the decided material reclassification, the coding
+tables being a superset, and the declared date representation. Each is set out
+in `review/NAME-RESOLUTION-FIX.md` §7.
+
+**Re-run this comparison inside the freeze, after step 10c.** With the book
+frozen and the window imported, the eleven should become zero. That is the
+check that step 12 is safe, and it is cheap.
 
 ---
 
@@ -553,6 +608,7 @@ cd /srv/worood-hub/current/api
 DOUT=/srv/backfill/delta-$(date -u +%Y%m%dT%H%MZ)
 
 sudo -u worood env ENV_FILE=/etc/worood-hub/api.env \
+  WAREHOUSE_SPREADSHEET_ID=1887QJM7Y-rDp5Mm26yvfZRy7UI-dyFtuRAG5mPO8rHQ \
   node modules/warehouse/migration/backfill.js --apply --confirm-production \
     --only=extract \
     --sku-files=/srv/import/products_with_sku.csv \
@@ -576,6 +632,7 @@ is not in this run.)
 
 ```bash
 sudo -u worood env ENV_FILE=/etc/worood-hub/api.env \
+  WAREHOUSE_SPREADSHEET_ID=1887QJM7Y-rDp5Mm26yvfZRy7UI-dyFtuRAG5mPO8rHQ \
   node modules/warehouse/migration/delta.js
 ```
 
@@ -605,6 +662,7 @@ and decide each one.
 
 ```bash
 sudo -u worood env ENV_FILE=/etc/worood-hub/api.env \
+  WAREHOUSE_SPREADSHEET_ID=1887QJM7Y-rDp5Mm26yvfZRy7UI-dyFtuRAG5mPO8rHQ \
   node modules/warehouse/migration/backfill.js --apply --confirm-production \
     --from=ledger --run=<the id from 10a> \
     --sku-files=/srv/import/products_with_sku.csv \

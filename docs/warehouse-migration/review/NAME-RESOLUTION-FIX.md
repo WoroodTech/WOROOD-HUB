@@ -493,71 +493,176 @@ assertions, 0 failed** (the new suite contributes 61).
 
 ---
 
-## 6. Current production state
+## 6. The backfill, as executed on production
 
-Verified read-only, 7 December.
+Run 2026-12-08. Every gate passed; no step was skipped, forced or retried.
+
+### What was deployed
 
 | | |
 |---|---|
-| Release | `20261207T152851Z-4879178` |
+| Release | `20261207T215626Z-980473a` |
+| `/opt/worood-hub` HEAD | `980473a4e2e9f542f2ca5f9fd3fb519a9058b1f3` |
+| Pull requests | #78 `fix/release-prune`, #79 `fix/rolls-template-rows` |
+| Schema | 79 of 79 migrations, before and after. This work added none |
 | Services | `worood-hub-api` active, `worood-hub-worker` active |
-| `WAREHOUSE_READS` / `WAREHOUSE_WRITES` / `WAREHOUSE_READ_COMPARE` | absent from `/etc/worood-hub/api.env` — all three disabled |
-| `/etc/worood-hub/api.env` | `root:worood 0640`, as `ec2-bootstrap.sh` intends |
-| `wh_movements` | 426, 9 distinct items, one transaction at 16:01:00Z |
-| `wh_balances` | 50 |
-| `wh_import_rows` | 59,237 |
-| `wh_import_quarantine` | 56,876 |
-| `wh_item_name_map` | 0 |
-| `wh_quarantine_decisions` | 0 |
-| Import run | `99c46ff8-b920-468a-8018-c67dfa9aaf78` |
-| Latest verified backup | `s3://worood-hub-backups/postgres/2026/12/07/worood_hub-20261207T155228Z.dump` (236 MB) |
+| Health | local 200, `https://hub.worood.co/api/v1/health` 200 |
 
-The Real Google Sheet has not been written to, and nothing in this work reads
-it again — the backfill reads staging, never the spreadsheet.
+### The gates, before the first write
+
+| gate | result |
+|---|---|
+| Production state unchanged since the 7 December report | 426 movements / 50 balances / 56,876 quarantine / 0 decisions — matched |
+| Decisions file identity | sha256 `649381c3…5f2a`, 65 entries, 53 `NO_WAREHOUSE` all `EXCLUDE`, 6 rolls row decisions, **0 `DEFER`**, every row decision carrying `expect` |
+| Deployed binaries carry the three fixes | confirmed by inspection of the built files |
+| Switches absent | 0 in `api.env`, 0 in the running process |
+| Fresh backup | taken and verified end to end — see below |
+
+`s3://worood-hub-backups/postgres/2026/12/08/worood_hub-20261208T080909Z.dump`
+— 236,940,290 bytes, SSE `AES256`, downloaded-copy sha256
+`1b3733b92c459b497154d2273c6395a3665eeab3c3846924ba5cb33c9139d182`,
+`pg_restore --list` exit 0, 118 `TABLE DATA` entries, all ten warehouse
+tables present.
+
+### The steps
+
+| step | result |
+|---|---|
+| `names` | 291 MATCH recorded, 0 undecided |
+| `names-again` | 123 MATCH recorded, 0 undecided |
+| **step-5 gate** | `0` in dev-not-prod, `0` in prod-not-dev, `291 \| 291`, 0 disagreeing targets — exact |
+| `ledger` | 56,008 attempted, **0 that would not insert**, 56,434 in ledger, 2,301 balances rebuilt in one pass |
+| `transform` | 315 job orders, 159 catalogue, 522 rolls |
+| `serials` | every counter already ahead — all unchanged |
+| `quarantine` | 868 recorded, **868 settled, 0 outstanding** |
+| `reconcile` | **10 passed, 0 failed, 0 blocked — CLEAN** |
+
+Elapsed, ledger through reconcile: 36 seconds.
+
+### Final counts
+
+```
+wh_movements            56434      wh_import_rows          59237
+wh_balances              2301      wh_import_quarantine      868
+wh_rolls                  522      wh_quarantine_decisions   868
+wh_roll_catalogue         159      wh_item_name_map          291
+wh_job_orders             315      wh_ledger_name_decisions  131
+cat_items                 509      core_migrations            79
+```
+
+Movements: `qty_in` 301,855 − `qty_out` 261,382 = **net 40,473**, every one
+sourced from `Scarves Inventory`. The rolls transform posts no movements, by
+design. Dispositions: `DISCARD_SHEET_ARTEFACT` 792, `EXCLUDE` 54,
+`NOTED_ON_RECORD` 15, `STRUCTURAL_ROW` 7 — 0 outstanding, 0 deferred. The six
+rows of 7 December landed exactly as decided: 900 `ROLL_UNKNOWN_KIND`, 901–905
+`ROLL_ROW_NO_NAME`, all `STRUCTURAL_ROW`.
+
+Step evidence is on the server at `/srv/backfill/run-20261208/`
+(`01-ledger.txt` … `05-reconcile.txt`, and `review/quarantine.csv`).
+
+The Real Google Sheet was not written to at any point.
 
 ---
 
-## 7. Recovery plan — for your approval, not yet executed
+## 7. The read path, proven against the real workbook
 
-The 426 movements already committed stay valid. The unique index on
-`(source_spreadsheet_id, source_tab, source_row)` makes a re-run **resume**:
-already-imported rows are skipped as `ALREADY_IMPORTED`, not duplicated. This
-is asserted by the new suite, not assumed.
+Phase 5 step 2c, run 2026-12-08, **read-only on both sides**.
 
-| # | Step | Writes |
+### Why the live comparison is not the gate on this deployment
+
+`WAREHOUSE_READ_COMPARE=on` compares PostgreSQL against whatever workbook the
+running application is pointed at — and on production that is
+`WAREHOUSE_SPREADSHEET_ID=1JmOjN6x…`, the **Test** workbook, not the Real one
+the backfill imported. Turning it on compares the migrated data against a
+different document, so every figure disagrees and the "zero unexplained
+mismatches" gate cannot mean anything.
+
+It was switched on, confirmed to start cleanly, and switched back off. All
+three switches are absent from `api.env` again.
+
+The comparison that does mean something is
+`migration/compare-test-sheet.ts`, pointed at the **Real** workbook and at a
+copy of the post-backfill database. Both sides read-only: the spreadsheet
+client is constructed with `readOnly` (every append and write path calls
+`refuseIfReadOnly` first), and PostgreSQL through a read-only transaction.
+
+### The result
+
+Balances, every place an item sits, after mapping each ledger name to the
+canonical item it was merged into:
+
+```
+  2,288 places agree exactly
+     11 differ
+      1 is in the sheet and not in PostgreSQL
+      0 are in PostgreSQL and not in the sheet
+```
+
+Warehouse by warehouse the totals are **identical** — WH-02 26,739, WH-04
+12,084, WH-08 1,261, Global 359, and so on for every one.
+
+**The 11 that differ are not defects.** Every one is PostgreSQL = sheet + 1,
+every one at WH-02, and every one is a sale entered into the Real workbook
+*after* the 7 December extract. The live tab now runs to row 60,003 against
+the 57,090 that were staged, and its newest rows are dated `12/8/2026` —
+`Sienna Printed Cotton` and `Masar Printed Cotton`, both `NEW ORDER`, both out
+1, both among the eleven. The same window explains the one `alreadyPosted`
+difference: the sheet has reached patch 6662 and the import stopped at 6655.
+
+**The 1 in the sheet only** is `Worood Gift Package Bag`, 11 units — the
+approved `EXCLUDE`, packaging rather than stock.
+
+### The other differences the tool reported, each accounted for
+
+| what it reported | what it is |
+|---|---|
+| `items`, `balances`, `movements.item` — missing/extra in roughly equal numbers | the ledger name against the canonical catalogue name. One item, many legacy names, by design — SOURCE_OF_TRUTH §3 |
+| apparel names missing on one side | the Items-tab alias spells them with a double space; the stock matches to the unit once whitespace is folded — COVERAGE_MATRIX §4.2 |
+| `items.material`, 120 rows | the decided reclassification: sizes to `Apparel` (0073), `Magnetic`/`Brooch` to `Accessories`, `--` to `Bamboo` (the settled innercap question) |
+| `movements` population and field mismatches | the reader returns the newest N, and the two sides no longer hold the same newest N — the same delta window as above |
+| `codingTables` | PostgreSQL holds 227 coding keys against the `Keys` tab's visible subset, and serialises them in a different order |
+| `movements.date`, 1,536 | `DATE_REPRESENTATION`, a declared difference: a `date` against the raw cell, same calendar day |
+
+Nothing was suppressed, and no assertion was weakened to reach this.
+
+---
+
+## 8. What remains
+
+The backfill is done and the read path is proven. What is left is the cutover,
+and it is blocked on one thing that is not a code problem.
+
+**The Real workbook is in active daily use.** Rows dated `12/8/2026` were
+being added to it while this comparison ran. So the remaining steps — the
+final re-extract, the delta, the reconcile, and the two switches — have to
+happen inside a window in which nobody is entering transactions into it.
+Running the delta while the book is being written loses whatever is entered
+after the extract. That window has to be arranged with the warehouse team; no
+code can enforce it.
+
+Still to do, in order:
+
+| # | step | needs |
 |---|---|---|
-| 1 | Merge `fix/warehouse-name-resolution` into `worood-hub` | repo |
-| 2 | Deploy — `deploy/release.sh`, migrations unchanged (79, none new) | server |
-| 3 | Fresh verified backup, immediately before any data step | S3 |
-| 4 | Re-run `--only=names`, then `--only=names-again`, with `--run=99c46ff8…` | `wh_item_name_map` |
-| 5 | **Gate:** the row-for-row comparison above must return 0, 0 and 291 \| 291. Any difference, stop. | — |
-| 6 | Re-run `--from=ledger` with the same run id — the quarantine rebuild happens inside it | `wh_movements`, `wh_balances`, `wh_import_quarantine` |
-| 7 | Remaining steps: transform, serials, quarantine decisions, reconcile — in that order, because the 53 `NO_WAREHOUSE` decisions can only find their rows once step 6 has rebuilt the quarantine | `wh_quarantine_decisions` |
-| 8 | Reconciliation gate — all 53 `NO_WAREHOUSE` rows are decided, so nothing in this scope holds it open | — |
+| 9 | Freeze Warehouse writes — the team stops entering, and `wh_sheet_events` is confirmed empty | **the warehouse team** |
+| 10 | Final re-extract of the Real workbook, `delta.js`, review every moved/modified/removed row, import the window | the freeze |
+| 11 | Reconcile — the gate | |
+| 12 | `WAREHOUSE_READS=postgres`, verify the screens against the frozen sheet | reversible |
+| 13 | `WAREHOUSE_WRITES=postgres` | **point of no return** |
+| 14 | Unfreeze, post one real movement, confirm it lands in PostgreSQL and not in the sheet | |
+| 15 | Shred the SKU exports from `/srv/import` | |
 
-Switches stay disabled throughout. Reads and writes continue through Google
-Sheets. This plan does not touch application cutover.
+Two things to carry into that night:
 
-There is no longer a manual quarantine step. Clearing the stale records is
-part of the ledger step itself (Defect C above), scoped to the run, tab, rows
-and reasons it owns, in the same transaction that writes the new ones. Nothing
-is deleted by hand on production.
-
-### Rollback
-
-`worood_hub-20261207T155228Z.dump` restores the database to the state before
-the first import attempt. `deploy/release.sh` keeps the previous release and
-swaps the symlink back; the migration set is unchanged, so a code rollback
-needs no database rollback.
-
----
-
-## 8. What is not done
-
-- Nothing is deployed. Nothing on production has been modified in this work —
-  every query above was a read-only `SELECT`.
-- The branch is pushed. It is not merged — that is yours.
-- Every step of the recovery plan awaits your approval.
-- The reconciliation gate has not been run against production. On a local
-  rehearsal of the real workbook every quarantined row settles and nothing is
-  outstanding (§4), but a rehearsal is not the gate: step 8 is.
+- **Every migration command must name the Real workbook explicitly.**
+  `backfill.js` takes the spreadsheet from the environment and does not accept
+  `--spreadsheet=`, and the server's `api.env` names the Test workbook. The
+  commands in PRODUCTION_CUTOVER.md now set
+  `WAREHOUSE_SPREADSHEET_ID=1887QJM7…` on every invocation. `delta.ts` already
+  refuses to compare two runs that read different workbooks, so the mistake
+  stops the night rather than corrupting it — but it is better not to make it.
+- **After the cutover the spreadsheet id stops mattering.** At
+  `WAREHOUSE_READS=postgres` the sheet is no longer read, and at
+  `WAREHOUSE_WRITES=postgres` it is no longer written. The Test workbook
+  becomes inert and the Real workbook stays as the read-only reference it is
+  now.

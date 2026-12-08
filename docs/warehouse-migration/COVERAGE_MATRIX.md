@@ -1,8 +1,12 @@
 # Warehouse coverage — every screen, every table, every source
 
-Written 2026-12-07, against the **real** workbook `1887QJM7…` and the
-rehearsal database `wh_rehearsal8` (local, throwaway, 77 migrations). Figures
-are rehearsal figures, not production baselines.
+Written 2026-12-07 against the **real** workbook `1887QJM7…` and the
+rehearsal database `wh_rehearsal8` (local, throwaway, 77 migrations).
+
+**Updated 2026-12-08: the backfill has run on production.** The figures below
+were rehearsal figures and are now production figures too — they landed
+identically, bar the quarantine count, which §5 notes. §8 records the
+production result and the read comparison against the real workbook.
 
 The question this answers is not "does the reconciliation pass". It is: after
 the cutover, **does every Warehouse screen still work, and does it show the
@@ -105,7 +109,7 @@ blocks.
 
 ## 4. The gaps, stated plainly
 
-### 4.0 The next job order's number — **needs your answer**
+### 4.0 The next job order's number — **settled**
 
 The workshop's papers are `WS0125` … `WS0439`. The application's own series
 is `J.O 001`, and `seed-serials.ts` keeps the two apart deliberately — a rule
@@ -114,7 +118,14 @@ has only `WS`, so after the write switch the application issues `J.O 001` and
 the WS numbering stops. Either answer is workable; it is much cheaper to
 decide before the first paper is printed than after.
 
-### 4.1 `wh_settings` and `wh_costs` have no source in the real workbook — **needs your answer**
+**Settled.** The counter follows the workbook rather than the seeded series.
+The real book has only `WS`, so the next job order is **WS1139** — past the
+699 pre-allocated serials sitting in column A. `reconcile.ts` builds its
+continuity check from the counter's own prefix instead of looking for a `J.O`
+series that is not there. The production `serials` step on 8 December
+confirmed it: `job_order  1329 found, highest 1138, next 1139`, unchanged.
+
+### 4.1 `wh_settings` and `wh_costs` — **settled**
 
 The real workbook has no Settings tab, so these fall back to the 0052 defaults:
 
@@ -132,6 +143,13 @@ The real workbook has no Settings tab, so these fall back to the 0052 defaults:
 The three money figures are the ones worth confirming: they drive the
 planning screen's cost per piece, and nothing in the real workbook says what
 they should be today.
+
+**Settled.** The real workbook *does* carry cost, in `Creating New Item`
+columns M, N and O, which the application had never read; 73 items have a
+product cost and migration 0079 stores them, null meaning blank and never
+zero. The three overhead figures are what Finance entered in the Test
+workbook on 2026-11-04, and 0079 records that provenance. See
+SOURCE_OF_TRUTH.md §7.
 
 ### 4.2 The 34 apparel names the Items tab cannot place
 
@@ -239,7 +257,7 @@ zero: apparel names under the Items tab's own double-spaced spelling, five
 `Bundles` names, and two `Innercap --` names. Nothing with stock in it is
 unaccounted for.
 
-### The 8 that differ — a catalogue question for you
+### The 8 that differ — **settled: one item**
 
 All eight are three colour pairs of inner cap. The Items tab keeps **two
 codes**, which in its own coding are two different materials:
@@ -264,6 +282,13 @@ should take silently.** Nothing has been changed either way. Say which, and
 it is either left as it is or recorded as a decision in
 `wh_ledger_name_decisions`.
 
+**Settled: one item.** All 27 innercaps in the SKU reference are Bamboo;
+`WLS-220027` is named "Beige Innercap --" with reference material Bamboo; and
+only 5 Items-tab rows carry material `--`, all five of them innercaps.
+18 + 426 = 444 at WH-02. Migration 0078 keeps both legacy codes against the
+names they belonged to, which `legacy_item_code`'s COALESCE had been
+dropping.
+
 ## 7. What the rehearsal proves
 
 `reconcile.ts` against `wh_rehearsal8`: **10 passed, 0 failed, 0 blocked —
@@ -275,3 +300,46 @@ The read path was then driven directly against that database: `items()`,
 `codingTables()`, `warehouses()`, `balances()`, `balancesIncludingRetired()`,
 `movements()`, `itemBalances()`, `nextReceivingSerial()` and `nextPatch()` all
 answer.
+
+---
+
+## 8. What production shows — 2026-12-08
+
+The backfill ran on production on 8 December. `reconcile.ts` against
+`worood_hub`: **10 passed, 0 failed, 0 blocked — CLEAN**, on 56,434 movements
+and 2,301 balance rows.
+
+Every figure in §2 landed identically on production, with one difference:
+`wh_import_quarantine` holds **868** rows, not the 713 in §2. The extra 155
+are the five `ROLL_ROW_NO_NAME` and one `ROLL_UNKNOWN_KIND` rows of
+7 December, plus the `Scarves Inventory` rows the corrected name resolution
+re-evaluated. All 868 are decided and settled; none is outstanding and none
+is deferred.
+
+### The screens, answered from PostgreSQL
+
+The read path in §1 was driven against a copy of the post-backfill database
+and compared, read-only, with the **real** workbook:
+
+```
+  2,288 places agree exactly
+     11 differ        — every one PostgreSQL = sheet + 1, at WH-02
+      1 sheet-only    — Worood Gift Package Bag, 11 units, the approved EXCLUDE
+      0 PostgreSQL-only
+```
+
+Warehouse totals are identical on both sides. The eleven are sales entered
+into the real workbook after the 7 December extract — the delta window step 10
+collects — and not defects. Full account in
+`review/NAME-RESOLUTION-FIX.md` §7.
+
+### What this does not cover
+
+The comparison exercises the reader clauses the screens in §1 read through.
+It does not exercise the **write** path, which has no production history to
+compare against: every table in §2 marked "empty — correct" starts empty, and
+the first row in each will be written by the application after step 13. Those
+paths are covered by the suite — `warehouse-writer-contract`,
+`warehouse-ledger-write`, `warehouse-approvals`, `warehouse-documents`,
+`warehouse-qc`, `warehouse-returns-stages`, `warehouse-rolls-qc` and the rest
+— not by a comparison against a sheet that never held them.
