@@ -359,6 +359,23 @@ async function apply(file: string) {
         continue;
       }
 
+      /*
+       * `IMPORT_AS` carries its identity check into the payload.
+       *
+       * The `expect` above is checked here, once, when the decision is
+       * recorded. The importer that acts on the payload runs later and
+       * against whatever is staged then, so it has to check again — and the
+       * only thing it can read is the row in this table. Copying `expect`
+       * into the payload keeps one statement of what the row must contain,
+       * written once in the decisions file, instead of two that can drift
+       * apart. An `expect` already inside the payload is left alone.
+       */
+      const payload = d.disposition === 'IMPORT_AS'
+          && d.payload && typeof d.payload === 'object'
+          && Object.keys(d.expect ?? {}).length
+        ? { expect: d.expect, ...(d.payload as Record<string, unknown>) }
+        : d.payload;
+
       await c.query(
         `INSERT INTO wh_quarantine_decisions
            (tab, source_row, reason, disposition, rationale, decided_by, payload)
@@ -370,7 +387,7 @@ async function apply(file: string) {
                payload     = EXCLUDED.payload,
                decided_at  = now()`,
         [d.tab, d.sourceRow, d.reason, d.disposition, d.rationale, d.decidedBy,
-          d.payload === undefined ? null : JSON.stringify(d.payload)]);
+          payload === undefined ? null : JSON.stringify(payload)]);
       recorded++;
     }
 

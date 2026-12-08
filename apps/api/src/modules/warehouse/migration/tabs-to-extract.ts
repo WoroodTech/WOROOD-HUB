@@ -118,6 +118,35 @@ export const TABS_TO_EXTRACT: ExtractTab[] = [
   },
   { tab: 'Keys', note: 'the three coding tables an item code is built from' },
 
+  /* ------------------------------------------------- the opening position -- */
+  /*
+   * The agreed stock, and the reason this tab exists in this list at all.
+   *
+   * Opening balances are no longer reconstructed by replaying the ledger;
+   * they are taken from here, because this is the figure the warehouse has
+   * agreed and signed off. Replaying history and taking this tab are two
+   * different numbers -- the ledger says WH-02 holds 26,739 and this tab says
+   * 28,689 -- and the tab is the one the business stands behind.
+   *
+   * THE NAME HAS A LEADING SPACE AND IS PLURAL. It is ` Warehouses Summury`,
+   * not `Warehouse Summury`. Written exactly as the workbook spells it,
+   * because `tabs()` matches on the title and a tidied-up name silently
+   * reads nothing. The aliases cover the spellings somebody is most likely
+   * to rename it to.
+   *
+   * No `probe`. Every column on this tab is a formula -- column A is a
+   * VLOOKUP and the 18 rows below the data evaluate to `#N/A` -- so there is
+   * no column a person types that could mark a row as real. Extracting all
+   * 350 rows and letting the importer discard the `#N/A` ones is the honest
+   * version: they are visible in staging and counted in the report, rather
+   * than dropped here where nobody would know how many there had been.
+   */
+  {
+    tab: ' Warehouses Summury',
+    aliases: ['Warehouses Summury', ' Warehouse Summury', 'Warehouse Summury'],
+    note: 'the agreed opening stock, by item and warehouse location',
+  },
+
   /* ---------------------------------------------------------- reference -- */
   {
     tab: 'Rolls Summury',

@@ -977,5 +977,49 @@
       "8": ""
     },
     "rationale": "Approved individually. A date-stamped empty row at the foot of the 'Rolls Inventory' tab. Every column a person fills is blank -- item name, CTN Num., Stock In, Stock Out, Job Order Num, Warehouse, Location, Tr. Kind, Data Entry By, Rolls Issuance Voucher No. and NOTES. The only cells carrying anything are the derived ones: Balance 0, TOTAL IN 0, TOTAL OUT 0, Month 12 and Week 50, all computed off the date. It was staged at all only because tabs-to-extract gives this tab probe column 0, the date, and classify() calls a row data as soon as the probe is filled; row 899, which has no date either, was classed blank and skipped, and it is the only gap in rows 3 to 905. The transform reads the item name first and parks a nameless row as ROLL_ROW_NO_NAME before it reaches either the Receiving or the New Job Order branch, so the row cannot become a carton in wh_rolls or a draw against one. It cannot touch wh_movements or wh_balances either: the rolls transform contains no insert into either table, and production carries zero movements sourced from 'Rolls Inventory'. This is sheet furniture, not an event, which is what STRUCTURAL_ROW is for. The expect block pins the item name, CTN, both quantity columns and the transaction kind, all empty, so a row that later acquires any of them is refused rather than settled. The date column is deliberately NOT pinned: it may be computed rather than typed, and pinning a value that the sheet can change on its own would make this decision refuse for the wrong reason. DECIDED 2026-12-07 by WoRood, with rows 901-905 of this block."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 57003,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "IMPORT_AS",
+    "expect": {
+      "0": "12/8/2026",
+      "1": "Azalea  Printed Cotton",
+      "8": "",
+      "9": "7",
+      "10": "",
+      "11": "",
+      "12": "Transfer",
+      "14": "Ahmed",
+      "15": "Printed Cotton"
+    },
+    "payload": {
+      "warehouse": "WH-02",
+      "location": "Local"
+    },
+    "rationale": "APPROVED 2026-12-09 by WoRood as an operational assumption, not a value read from the source. The Warehouse cell of this row is blank in the workbook and STAYS blank -- nothing is written back to the sheet, and the row keeps every cell as it was read in wh_import_quarantine. This is the OUT leg of a transfer entered by Ahmed on 8 December 2026: Azalea  Printed Cotton, Stock Out 7, Tr. Kind Transfer, no warehouse and no location. Its matching Defect IN legs are rows 57004 (6 units, WH-04 / B) and 57005 (1 unit, WH-04 / Sewing), which total exactly 7. Every other transfer entered that morning takes its OUT leg from WH-02 and lands its Defect IN legs at WH-04, and this item holds ample stock at WH-02 / Local in the agreed opening position, so WH-02 / Local is the reading the surrounding rows support. The sheet's own derived columns on this row read 0 because the lookup they feed has no warehouse to look in, which is the signature of an omitted cell rather than a deliberate blank. The movement does not affect any balance -- every December movement is affects_balance = false -- so this decision costs no stock figure either way, and WoRood will correct the position with a manual Transfer in the relevant tab if the warehouse is later confirmed to be different. The expect block above is the row identity: it is checked when this decision is recorded and again by backfill-ledger.ts at import time, so if the sheet shifts and row 57003 becomes a different movement, the correction is refused rather than applied to somebody else's stock."
+  },
+  {
+    "tab": "Scarves Inventory",
+    "sourceRow": 57061,
+    "reason": "NO_WAREHOUSE",
+    "disposition": "IMPORT_AS",
+    "expect": {
+      "0": "12/8/2026",
+      "1": "Navy Plain Bamboo",
+      "8": "",
+      "9": "1",
+      "10": "",
+      "11": "",
+      "12": "Transfer",
+      "14": "Ahmed",
+      "15": "Plain Bamboo"
+    },
+    "payload": {
+      "warehouse": "WH-02",
+      "location": "Local"
+    },
+    "rationale": "APPROVED 2026-12-09 by WoRood as an operational assumption, not a value read from the source. The Warehouse cell of this row is blank in the workbook and STAYS blank -- nothing is written back to the sheet, and the row keeps every cell as it was read in wh_import_quarantine. This is the OUT leg of a transfer entered by Ahmed on 8 December 2026: Navy Plain Bamboo, Stock Out 1, Tr. Kind Transfer, no warehouse and no location. Its matching Defect IN legs are row 57062 (1 unit, WH-04 / Sewing), which total exactly 1. Every other transfer entered that morning takes its OUT leg from WH-02 and lands its Defect IN legs at WH-04, and this item holds ample stock at WH-02 / Local in the agreed opening position, so WH-02 / Local is the reading the surrounding rows support. The sheet's own derived columns on this row read 0 because the lookup they feed has no warehouse to look in, which is the signature of an omitted cell rather than a deliberate blank. The movement does not affect any balance -- every December movement is affects_balance = false -- so this decision costs no stock figure either way, and WoRood will correct the position with a manual Transfer in the relevant tab if the warehouse is later confirmed to be different. The expect block above is the row identity: it is checked when this decision is recorded and again by backfill-ledger.ts at import time, so if the sheet shifts and row 57061 becomes a different movement, the correction is refused rather than applied to somebody else's stock."
   }
 ]

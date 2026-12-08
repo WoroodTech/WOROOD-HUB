@@ -6,6 +6,8 @@
  *   … --tabs="Scarves Inventory,Old Inventory"   choose the source tabs
  *   … --warehouses="WH-01,WH-02,WH-03,WH-04,WH-05"   limit the scope
  *   … --run=<uuid>                              a specific import run
+ *   … --from=2026-12-01 --to=2026-12-08         only these business dates
+ *   … --informational                           import it, but move no stock
  *   … --json=report.json
  *
  *   # the import itself
@@ -38,16 +40,31 @@
  *
  * ## Safe to retry, and what "duplicate" means
  *
- * Every movement carries the spreadsheet, tab and row it came from, and a
- * unique index over those three is the idempotency key. Re-running inserts
- * only what is missing. A half-finished import is resumed, never undone.
+ * The idempotency key used to be the row number, and it was wrong. A row
+ * number is a position: delete one line near the top of the ledger and
+ * every line below it moves up by one, so the number imported yesterday
+ * holds different content today. The index then did the worst thing
+ * available to it — it recognised the number, skipped the row, and the
+ * movement that had moved into that position was never written. No error,
+ * no count. Comparing the two December extracts found 902 movements that
+ * would have been lost exactly this way.
+ *
+ * So identity is now the **content** of the row: `wh_scarves_content_key`
+ * over the twelve columns a person types, with the derived ones left out
+ * (migration 0083 documents which, and why `Balance` and `Ch. Point_` in
+ * particular are excluded — both are recomputed by the sheet and change
+ * under rows that have not been touched). The row number is kept as a
+ * locator and is no longer unique.
  *
  * **Identical content is not a duplicate.** Two different sheet rows holding
  * the same item, quantity, place and day are two real movements — a warehouse
  * genuinely receives the same thing twice in a day — and collapsing them would
- * destroy stock silently. Only the *same source row* is ever treated as
- * already imported. The report counts content-identical rows so the operator
- * can see them, and imports them.
+ * destroy stock silently. They are told apart by an occurrence number: the
+ * sheet has K rows of that content, the database has M, and K − M are
+ * written. That counting is what makes a re-run insert nothing and a sheet
+ * that has shifted under the import still import correctly — including the
+ * hard case, a new copy of a line inserted *above* copies that are already
+ * posted.
  *
  * ## Overlapping tabs
  *
@@ -91,6 +108,9 @@ type Skip =
   | 'WAREHOUSE_OUT_OF_SCOPE'
   | 'NO_WAREHOUSE'
   | 'BAD_DATE'
+  /* A perfectly good movement, outside the dates this run was asked for.
+     Never parked: there is no question against it, only a narrower run. */
+  | 'OUTSIDE_WINDOW'
   | 'ALREADY_IMPORTED';
 
 /**
@@ -103,7 +123,9 @@ type Skip =
  * tab would take the extractor's findings with it.
  *
  * `ALREADY_IMPORTED` is absent because it is never parked: it is a re-run
- * resuming, not a row with a question against it.
+ * resuming, not a row with a question against it. `OUTSIDE_WINDOW` is absent
+ * for the same reason and a sharper one — parking it would file thousands of
+ * sound movements as needing a decision every time somebody imports a week.
  */
 const LEDGER_REASONS: Skip[] = [
   'NO_ITEM_NAME', 'ITEM_NAME_UNRESOLVED', 'ITEM_EXCLUDED', 'NO_QUANTITY',
@@ -131,6 +153,18 @@ interface Candidate {
   cells: string[];
   skip?: Skip;
   detail?: string;
+  /**
+   * What this row *is*, rather than where it sits.
+   *
+   * The fingerprint of the cells a person typed, from
+   * `wh_scarves_content_key` -- the same SQL function migration 0083 used to
+   * key the movements already posted, called rather than reimplemented here
+   * so the two cannot drift apart. Set only for a tab that has one;
+   * elsewhere the row number is still the identity.
+   */
+  sourceKey?: string;
+  /** Which occurrence of that content this is: 1, 2, 3 ... */
+  sourceSeq?: number;
   /** The descriptive columns, read with this tab's own mapping. */
   extra?: {
     kind: string; by: string; checkpoint: string; national: string;
@@ -205,6 +239,37 @@ export function readQuantities(qtyIn: number, qtyOut: number): QtyReading {
  */
 const normalisedQty: Candidate[] = [];
 
+/**
+ * A recorded `IMPORT_AS` correction for a row the sheet left without a
+ * warehouse.
+ *
+ * `expect` is not optional and it is not decoration. A decision is keyed on
+ * (tab, source row, reason), which are stable facts about the source but not
+ * an identity: insert a row above and every row below shifts down, so "row
+ * 57003" in next week's extract may be a different movement entirely, and a
+ * correction that applied anyway would place somebody else's stock without
+ * anything looking wrong. So the row is checked against the cells the
+ * decision was made about, **at import time, every time** — not only when the
+ * decision was recorded, which is the only check `quarantine-decisions.ts`
+ * can make.
+ *
+ * A row that no longer matches is NOT imported. It stays quarantined under
+ * its original reason and is reported, which leaves the reconciliation red:
+ * the correct outcome, because the question the decision answered is no
+ * longer the question being asked.
+ */
+interface WarehouseCorrection {
+  warehouse: string;
+  location: string | null;
+  expect: Record<string, string>;
+  rationale: string;
+  decidedBy: string;
+}
+
+/** Corrections applied, and corrections refused, for the report. */
+const correctionsUsed: Array<{ tab: string; row: number; to: string }> = [];
+const correctionsStale: Array<{ tab: string; row: number; why: string[] }> = [];
+
 /** What each tab's own dates proved about the order it writes them in. */
 const dateOrders: Array<DateOrderEvidence & { tab: string }> = [];
 
@@ -230,20 +295,36 @@ interface TabReport {
  */
 async function insertOne(
   c: any, m: any, run: { id: string; spreadsheet_id: string },
-): Promise<void> {
+  affectsBalance: boolean,
+): Promise<boolean> {
           const e = m.extra ?? { kind: '', by: '', checkpoint: '', national: '',
             checkpointGlobal: '', global: '', patch: '', chPo: '', notes: '' };
-          await c.query(
+          const done = await c.query(
             `INSERT INTO wh_movements
                (business_date, source_date_raw, item_id, warehouse_id,
                 location_id, kind,
                 qty_in, qty_out, checkpoint, national_order,
                 checkpoint_global, global_order,
                 patch, ch_po, entered_by_name, notes, source_qty_raw,
-                source_spreadsheet_id, source_tab, source_row, import_run_id)
+                source_spreadsheet_id, source_tab, source_row, import_run_id,
+                source_content_key, source_content_seq, affects_balance)
              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
-                     $18,$19,$20,$21)
-             ON CONFLICT DO NOTHING`,
+                     $18,$19,$20,$21,$22,$23,$24)
+             /*
+              * No conflict target, on purpose: there are two unique indexes
+              * that can stop this row — the fingerprint and, for the tabs
+              * that have no fingerprint, the row number — and a bare DO
+              * NOTHING covers both without this statement having to know
+              * which tab it is writing.
+              *
+              * Whether it did nothing is returned rather than assumed. The
+              * count of rows written used to be the size of the batch, so a
+              * row the index rejected was reported as imported; for a delta
+              * import, where the whole point is how many were missing, that
+              * is the one number that has to be real.
+              */
+             ON CONFLICT DO NOTHING
+             RETURNING id`,
             /*
              * The parsed day and the cell it was parsed from, both kept.
              * Every query uses the first; the second is what lets a date
@@ -257,7 +338,9 @@ async function insertOne(
               e.checkpointGlobal || null, e.global || null,
               e.patch || null, e.chPo || null, e.by || null, e.notes || null,
               m.qtyRaw || null,
-              run.spreadsheet_id, m.tab, m.sourceRow, run.id]);
+              run.spreadsheet_id, m.tab, m.sourceRow, run.id,
+              m.sourceKey ?? null, m.sourceSeq ?? null, affectsBalance]);
+          return (done.rows?.length ?? 0) > 0;
 }
 
 async function main() {
@@ -286,6 +369,31 @@ async function main() {
   const inScope = new Set(scope.map(norm));
   const runArg = arg('run');
   const jsonAt = arg('json');
+
+  /*
+   * The window of business dates this run is for, both ends inclusive.
+   *
+   * Added for the December delta: the agreed position is the opening
+   * balance from ` Warehouses Summury`, and only 1–8 December moves on top
+   * of it, so an import that walked the whole ledger again would post
+   * eleven months of movements that the opening figure already contains.
+   *
+   *   --from=2026-12-01 --to=2026-12-08
+   *
+   * Filtered on the parsed day rather than the raw cell, so a row whose
+   * date does not parse fails as BAD_DATE and is seen, instead of falling
+   * outside the window and disappearing into a count nobody reads.
+   */
+  const from = arg('from') ?? '';
+  const to = arg('to') ?? '';
+  for (const [flag, v] of [['--from', from], ['--to', to]]) {
+    if (v && !/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+      throw new Error(`${flag}=${v} is not a date. Use YYYY-MM-DD.`);
+    }
+  }
+  if (from && to && from > to) {
+    throw new Error(`--from=${from} is after --to=${to}.`);
+  }
 
   /*
    * Writing to production: allowed, but only on purpose.
@@ -417,6 +525,48 @@ async function main() {
     locations.set(`${norm(l.code)}\u0001${norm(l.name)}`, l.id);
   }
 
+  /*
+   * The approved corrections for rows the sheet left without a warehouse.
+   *
+   * Read from `wh_quarantine_decisions`, the same table the reconciliation
+   * gate reads, so a correction cannot exist for the importer and not for
+   * the gate. `IMPORT_AS` is the only disposition that imports anything and
+   * the only one the schema lets carry a payload.
+   *
+   * A malformed payload is refused here rather than at the row, because a
+   * decision nobody can act on should stop the run while somebody is still
+   * reading the output — not turn into one skipped row in a count of 57,098.
+   */
+  const corrections = new Map<string, WarehouseCorrection>();
+  for (const d of await query<any>(
+    `SELECT tab, source_row, payload, rationale, decided_by
+       FROM wh_quarantine_decisions
+      WHERE disposition = 'IMPORT_AS' AND reason = 'NO_WAREHOUSE'`)) {
+    const p = d.payload ?? {};
+    const warehouse = txt(p.warehouse);
+    const expect = p.expect;
+    const bad: string[] = [];
+    if (!warehouse) bad.push('payload.warehouse is empty');
+    if (!expect || typeof expect !== 'object' || Array.isArray(expect)
+        || !Object.keys(expect).length) {
+      bad.push('payload.expect is missing — a row-scoped correction without '
+        + 'a content check would follow the row number wherever it moves');
+    }
+    if (bad.length) {
+      console.error(`\n  BLOCKED  ${d.tab} row ${d.source_row}: `
+        + `${bad.join('; ')}\n`);
+      await closeDb();
+      process.exit(1);
+    }
+    corrections.set(`${d.tab}\u0001${d.source_row}`, {
+      warehouse,
+      location: txt(p.location) || null,
+      expect: expect as Record<string, string>,
+      rationale: txt(d.rationale),
+      decidedBy: txt(d.decided_by),
+    });
+  }
+
   /* A scope naming something that is not a warehouse is a typo, and a typo
      here silently narrows the import. Caught before anything is read. */
   const unknownScope = scope.filter((s) => !warehouses.has(norm(s)));
@@ -433,16 +583,86 @@ async function main() {
     ? `${scope.join(', ')}  (rows naming any other warehouse are skipped)`
     : 'every warehouse in the source — none excluded'}`);
   console.log(`  places known    ${warehouses.size} warehouses, ${locations.size} locations`);
+  console.log(`  date window     ${from || to
+    ? `${from || 'the beginning'} to ${to || 'the end'}  `
+      + '(rows outside it are skipped, not parked)'
+    : 'every date in the source — none excluded'}`);
   if (!byName.size) {
     console.log('\n  ** The item-name map is empty. Every row will be skipped as');
     console.log('     unresolved. Run item-name-mapping.ts --apply-confirmed first.');
   }
 
   /* -------------------------------------------------- read each tab ---- */
+  /*
+   * What has already been imported, and how it is recognised.
+   *
+   * This used to be a set of row numbers, and it was wrong in the one way
+   * that loses data without leaving a trace. A row number is a position,
+   * not a name: delete one line near the top of the ledger and every line
+   * below it moves up by one, so the number that was imported yesterday
+   * holds different content today. Asked "has row 41,003 been imported?",
+   * the old check said yes — and the movement that had since moved into
+   * 41,003 was never written, with no error and nothing in any count.
+   *
+   * It is not hypothetical. Comparing the two December extracts, 995 rows
+   * kept their number and changed their content, and 902 of those already
+   * had a movement posted against that number. All 902 would have been
+   * skipped, silently, as already imported.
+   *
+   * So a tab that has a content fingerprint is matched on content, and the
+   * row number goes back to being what it always was: where to look.
+   */
+  const CONTENT_KEYED = new Set(['Scarves Inventory']);
+
+  /**
+   * The fingerprint of each staged row, by tab and row.
+   *
+   * Computed by `wh_scarves_content_key` — the same SQL function migration
+   * 0083 used to key the movements already posted — rather than
+   * reimplemented in TypeScript. A second implementation of a fingerprint
+   * is a second answer to "is this the same row", and the two would differ
+   * on exactly the rows that matter.
+   */
+  const stagedKey = new Map<string, string>();
+  for (const tab of tabs) {
+    if (!CONTENT_KEYED.has(tab)) continue;
+    for (const r of await query<any>(
+      `SELECT source_row, wh_scarves_content_key(cells) AS key
+         FROM wh_import_rows WHERE run_id = $1 AND tab = $2`, [run.id, tab])) {
+      stagedKey.set(`${tab}\u0001${r.source_row}`, r.key);
+    }
+  }
+
+  /**
+   * How many movements each fingerprint already has, and the highest
+   * occurrence number among them.
+   *
+   * Both, because they answer different questions. The count says how many
+   * of the sheet's occurrences are accounted for. The maximum says which
+   * occurrence numbers are free. They are equal while the numbering is
+   * dense, and keeping them apart means that a gap — however it arose —
+   * makes this insert at a free number rather than collide with a taken one
+   * and be dropped by `ON CONFLICT` without anybody counting it.
+   */
+  const postedByKey = new Map<string, { count: number; maxSeq: number }>();
+  for (const m of await query<any>(
+    `SELECT source_tab, source_content_key AS key,
+            count(*)::int AS n, COALESCE(max(source_content_seq), 0)::int AS mx
+       FROM wh_movements
+      WHERE source_spreadsheet_id = $1 AND source_content_key IS NOT NULL
+      GROUP BY 1, 2`, [run.spreadsheet_id])) {
+    postedByKey.set(`${m.source_tab}\u0001${m.key}`, { count: m.n, maxSeq: m.mx });
+  }
+
+  /*
+   * Tabs with no fingerprint keep the old identity, which is sound for
+   * them: none of them is edited in place the way the ledger is.
+   */
   const already = new Set<string>();
   for (const m of await query<any>(
     `SELECT source_tab, source_row FROM wh_movements
       WHERE source_spreadsheet_id = $1`, [run.spreadsheet_id])) {
+    if (CONTENT_KEYED.has(m.source_tab)) continue;
     already.add(`${m.source_tab}\u0001${m.source_row}`);
   }
 
@@ -497,7 +717,9 @@ async function main() {
     };
 
     const skipped: Record<string, number> = {};
-    let ready = 0;
+    /* This tab's rows, kept alongside the global list so the occurrence
+       pass below can count fingerprints within the tab they belong to. */
+    const mine: Candidate[] = [];
     const body = rows.slice(1);
 
     /*
@@ -536,8 +758,34 @@ async function main() {
         skipped[skip] = (skipped[skip] ?? 0) + 1;
       };
 
-      if (already.has(`${tab}\u0001${r.source_row}`)) fail('ALREADY_IMPORTED');
-      else if (!c.itemName) fail('NO_ITEM_NAME');
+      c.sourceKey = stagedKey.get(`${tab}\u0001${r.source_row}`);
+
+      /*
+       * The row-number check, now only for the tabs that have no
+       * fingerprint. A content-keyed tab is settled after this loop
+       * instead, because "has this row been imported?" turns into "how many
+       * of this content has been imported?", and that cannot be answered
+       * one row at a time.
+       */
+      if (!CONTENT_KEYED.has(tab) && already.has(`${tab}\u0001${r.source_row}`)) {
+        fail('ALREADY_IMPORTED');
+      } else if (c.day && ((from && c.day < from) || (to && c.day > to))) {
+        /*
+         * Judged before anything else, so that a windowed run is about its
+         * dates and nothing else. Decided here rather than after the item
+         * and warehouse checks because the quarantine is rebuilt from what
+         * this pass finds: a row outside the window must not be re-filed
+         * under a reason this run never really looked into, which would
+         * overwrite the reason it is actually parked under and orphan any
+         * decision taken against it.
+         *
+         * A row whose date does not parse is deliberately not caught here.
+         * `c.day` is null, so it falls through to BAD_DATE below and is
+         * seen, instead of vanishing into a count of dates nobody read.
+         */
+        fail('OUTSIDE_WINDOW',
+          `${c.day} is outside ${from || 'the beginning'} to ${to || 'the end'}`);
+      } else if (!c.itemName) fail('NO_ITEM_NAME');
       else if (!byName.has(norm(c.itemName))) {
         fail('ITEM_NAME_UNRESOLVED', `"${c.itemName}" has no decision`);
       } else {
@@ -590,9 +838,53 @@ async function main() {
       }
 
       if (!c.skip) {
-        const whCode = txt(cells[C.wh]);
-        if (!whCode) fail('NO_WAREHOUSE');
-        else if (!warehouses.has(norm(whCode))) {
+        let whCode = txt(cells[C.wh]);
+        let locCell = txt(cells[C.loc]);
+
+        /*
+         * A blank warehouse with an approved correction against this exact
+         * row. The sheet is never written to: the cell stays blank, the
+         * quarantined copy of the row keeps every cell as it was read, and
+         * the correction lives beside it as a decision with a rationale and
+         * a name attached.
+         */
+        const fix = whCode ? undefined
+          : corrections.get(`${tab}\u0001${c.sourceRow}`);
+        if (fix) {
+          const drift: string[] = [];
+          for (const [key, want] of Object.entries(fix.expect)) {
+            const i = Number(key);
+            if (!Number.isInteger(i) || i < 0) {
+              drift.push(`expect key "${key}" is not a column index`);
+              continue;
+            }
+            const got = txt(cells[i]);
+            if (got !== txt(want)) {
+              const show = (v: string) => (v === '' ? '(empty)' : JSON.stringify(v));
+              drift.push(`column ${i} (${header[i] ?? '?'}): expected `
+                + `${show(txt(want))}, found ${show(got)}`);
+            }
+          }
+          if (drift.length) {
+            correctionsStale.push({ tab, row: c.sourceRow, why: drift });
+          } else {
+            whCode = fix.warehouse;
+            locCell = fix.location ?? '';
+            correctionsUsed.push({
+              tab,
+              row: c.sourceRow,
+              to: `${fix.warehouse}${fix.location ? ` / ${fix.location}` : ''}`,
+            });
+          }
+        }
+
+        if (!whCode) {
+          fail('NO_WAREHOUSE', correctionsStale.some(
+            (s) => s.tab === tab && s.row === c.sourceRow)
+            ? 'a correction is recorded for this row, but the row is no '
+              + 'longer the one it was made about'
+            : undefined);
+        } else if (!warehouses.has(norm(whCode))) {
           fail('UNKNOWN_WAREHOUSE', `"${whCode}" is not a warehouse`);
         } else if (inScope.size && !inScope.has(norm(whCode))) {
           /* A real warehouse the operator did not ask for. Distinguished
@@ -602,7 +894,7 @@ async function main() {
           fail('WAREHOUSE_OUT_OF_SCOPE', `"${whCode}" is outside --warehouses`);
         } else {
           c.warehouseId = warehouses.get(norm(whCode))!;
-          const locName = txt(cells[C.loc]);
+          const locName = locCell;
           if (!locName) c.locationId = null;
           else {
             const hit = locations.get(`${norm(whCode)}\u0001${norm(locName)}`);
@@ -627,13 +919,75 @@ async function main() {
         chPo: txt(cells[C.chPo]),
       };
 
-      if (!c.skip) ready++;
       candidates.push(c);
+      mine.push(c);
+    }
+
+    /* ------------------------------------- which occurrence is which --- */
+    /*
+     * Counting, not matching.
+     *
+     * The sheet holds K rows with a given fingerprint; the database holds M
+     * movements with it. The only honest reading of that is that M of them
+     * are accounted for and K − M are not, so K − M get written and the
+     * rest are already imported. There is no attempt to decide *which*
+     * physical row each posted movement came from, because the question has
+     * no answer: the rows are identical in every column that identifies
+     * them, which is what made them one fingerprint.
+     *
+     * That is what makes this survive a shifted sheet. Insert a third copy
+     * of a line above the two that are already posted, and K goes 2 → 3
+     * while M stays 2: one movement is written, the two that exist are left
+     * exactly as they are, and running it again writes none. The row
+     * numbers underneath have all changed and none of it matters.
+     *
+     * The first M ready rows are the ones called already-imported, so the
+     * new occurrence takes the last row number rather than the first. Both
+     * rows are really in the sheet and `source_row` is a locator rather
+     * than an identity, so either is true; taking the last keeps the choice
+     * stable across runs.
+     */
+    if (CONTENT_KEYED.has(tab)) {
+      const byKey = new Map<string, Candidate[]>();
+      for (const c of mine) {
+        if (c.skip || !c.sourceKey) continue;
+        if (!byKey.has(c.sourceKey)) byKey.set(c.sourceKey, []);
+        byKey.get(c.sourceKey)!.push(c);
+      }
+      for (const [key, group] of byKey) {
+        const posted = postedByKey.get(`${tab}\u0001${key}`)
+          ?? { count: 0, maxSeq: 0 };
+        let next = posted.maxSeq;
+        group.forEach((c, i) => {
+          if (i < posted.count) {
+            c.skip = 'ALREADY_IMPORTED';
+            skipped.ALREADY_IMPORTED = (skipped.ALREADY_IMPORTED ?? 0) + 1;
+          } else {
+            c.sourceSeq = ++next;
+          }
+        });
+      }
+      /*
+       * A fingerprint the sheet no longer carries but the database does.
+       * Not an error and nothing is undone — a movement is a fact and this
+       * is append-only — but it is the shape a deletion in the source takes,
+       * so it is counted rather than left for somebody to notice.
+       */
+      const vanished = [...postedByKey.keys()]
+        .filter((k) => k.startsWith(`${tab}\u0001`))
+        .filter((k) => !byKey.has(k.slice(tab.length + 1))).length;
+      if (vanished) {
+        console.log(`\n  ** ${tab}: ${vanished} fingerprint(s) are posted in `
+          + 'the database but no longer\n     appear in this extract. Nothing '
+          + 'is removed — movements are facts — but\n     a row deleted from '
+          + 'the source looks exactly like this.');
+      }
     }
 
     reports.push({
       tab, headerRow, header: header.filter(Boolean), mapping,
-      missingColumns: missing, totalRows: body.length, ready, skipped,
+      missingColumns: missing, totalRows: body.length,
+      ready: mine.filter((c) => !c.skip).length, skipped,
     });
   }
 
@@ -702,11 +1056,14 @@ async function main() {
   console.log(`  of those, groups spanning more than one tab   ${crossTab.length}`);
   console.log('');
   console.log('  Policy, applied as stated and not negotiable by the data:');
-  console.log('    * the same source row is imported once — the unique index on');
-  console.log('      (spreadsheet, tab, row) makes a re-run resume, not duplicate;');
-  console.log('    * content-identical rows from DIFFERENT source rows are all');
-  console.log('      imported, because a warehouse can receive the same thing');
-  console.log('      twice in a day and collapsing them would destroy stock;');
+  console.log('    * the same ledger LINE is imported once — identity is the');
+  console.log('      content a person typed, not the row number, which shifts');
+  console.log('      whenever a row is inserted above it;');
+  console.log('    * a line the sheet genuinely repeats is imported as many');
+  console.log('      times as the sheet holds it, because a warehouse can send');
+  console.log('      the same thing out twice in a day and collapsing them');
+  console.log('      would destroy stock. The sheet holds N, the database holds');
+  console.log('      M, and N − M are written;');
   console.log('    * overlapping tabs are never merged. Only the tabs named on');
   console.log('      the command line are read.');
   if (crossTab.length) {
@@ -813,12 +1170,49 @@ async function main() {
     }
   }
 
+  if (correctionsUsed.length || correctionsStale.length) {
+    console.log('\n  WAREHOUSES SUPPLIED BY AN APPROVED DECISION');
+    console.log('  The sheet leaves these cells blank and they stay blank: '
+      + 'nothing here is\n  written back to the workbook. The warehouse '
+      + 'comes from a recorded\n  `IMPORT_AS` decision in '
+      + '`wh_quarantine_decisions`, matched to the row by\n  its contents '
+      + 'and not only by its number.\n');
+    for (const u of correctionsUsed) {
+      console.log(`    applied  ${u.tab} row ${u.row}  ->  ${u.to}`);
+    }
+    for (const s of correctionsStale) {
+      console.log(`    REFUSED  ${s.tab} row ${s.row} is not the row the `
+        + 'decision was made about:');
+      for (const w of s.why) console.log(`               ${w}`);
+    }
+    if (correctionsStale.length) {
+      console.log('\n    Those rows are NOT imported. They stay quarantined '
+        + 'under their original\n    reason, and the reconciliation stays '
+        + 'red until somebody looks again —\n    which is the point: the '
+        + 'question the decision answered is not the\n    question being '
+        + 'asked any more.');
+      risks.push(`${correctionsStale.length} recorded correction(s) no longer `
+        + 'match the row they were made about and were refused.');
+    }
+  }
+
   const badDate = skippedAll.filter((c) => c.skip === 'BAD_DATE');
   if (badDate.length) {
     risks.push(`${badDate.length} rows carry a date that could not be read.`);
   }
-  risks.push('A sheet row edited after import is NOT re-read: the ledger is '
-    + 'append-only and the source key is the row, not its contents.');
+  /*
+   * The honest version of the old warning, now that identity is content.
+   *
+   * An edit no longer hides: the edited row has a different fingerprint, so
+   * it is imported as a new movement. What it does NOT do is withdraw the
+   * movement the row used to say, because the ledger is append-only. So an
+   * edit in the source becomes two movements, both true as records of what
+   * the sheet said, and whoever edited it has to reverse the first.
+   */
+  risks.push('A sheet row edited after import is imported again under its new '
+    + 'content. The movement\n     it posted before is NOT withdrawn — the '
+    + 'ledger is append-only — so an edit leaves\n     both, and the earlier '
+    + 'one needs a reversal if it was wrong.');
   if (!risks.length) risks.push('None found beyond the skips listed above.');
   risks.forEach((r, i) => console.log(`  ${i + 1}. ${r}`));
 
@@ -856,6 +1250,48 @@ async function main() {
     console.log('='.repeat(74) + '\n');
     await closeDb();
     return;
+  }
+
+  /* ------------------------------ does this history move stock? ------- */
+  /*
+   * Once an opening balance has been struck, the movements that led up to
+   * it are already inside it. Posting them again as live movements adds
+   * every one of them a second time — the ledger would show 1–8 December
+   * twice over, and nothing about the figure would look wrong.
+   *
+   * So the question has to be answered for each run, and `--informational`
+   * answers it: the movements are written in full, queryable, part of the
+   * ledger, and `affects_balance = false` keeps them out of the projection
+   * (migration 0082). Without the flag they count, which is right for a
+   * cutover delta — movements after the opening date are genuinely new
+   * stock.
+   *
+   * It is not left to the operator to remember. An opening balance in the
+   * database is a date, the rows being imported have dates, and if they
+   * overlap without the flag this refuses rather than double-counts.
+   */
+  const informational = argv.includes('--informational');
+  const opening = await one<any>(
+    `SELECT to_char(max(business_date), 'YYYY-MM-DD') AS d
+       FROM wh_movements WHERE kind = 'Open Balance' AND affects_balance`);
+  if (!informational && opening?.d) {
+    const covered = ready.filter((c) => c.day! <= opening.d);
+    if (covered.length) {
+      throw new Error(
+        `${covered.length} of the ${ready.length} rows ready to import are `
+        + `dated on or before ${opening.d},\n  which is the date of the `
+        + 'opening balance already in this database.\n\n'
+        + '  Their stock is inside that opening figure. Importing them as '
+        + 'live movements\n  would count it twice, and the total would look '
+        + 'entirely plausible.\n\n'
+        + '  Pass --informational to import them as history that does not '
+        + 'move balances,\n  or narrow the run with --from so it covers only '
+        + `dates after ${opening.d}.`);
+    }
+  }
+  if (informational) {
+    console.log(`\n  --informational: these ${ready.length} movement(s) will be `
+      + 'written to the\n  ledger and will NOT move any balance.');
   }
 
   /* -------------------------------------------------------- apply ----- */
@@ -904,12 +1340,23 @@ async function main() {
    * state rather than a half-rebuilt one, and the whole operation is safe to
    * retry: running it again recomputes the same answer from the same rows.
    */
-  const toPark = skippedAll.filter((c) => c.skip !== 'ALREADY_IMPORTED');
+  /*
+   * Neither reason is a question about the row, so neither is parked.
+   *
+   * `OUTSIDE_WINDOW` matters more than it looks: a row this run declined to
+   * read must also be left out of `evaluated` below, or the rebuild would
+   * clear the quarantine entry it is genuinely parked under — a windowed
+   * import would quietly empty the quarantine for every date it excluded.
+   */
+  const untouched = (c: Candidate) =>
+    c.skip === 'ALREADY_IMPORTED' || c.skip === 'OUTSIDE_WINDOW';
+  const toPark = skippedAll.filter((c) => !untouched(c));
 
   /* Every row evaluated, skipped or not. A row that imported this time is
      the whole point: its stale quarantine is what has to go. */
   const evaluated = new Map<string, number[]>();
   for (const c of candidates) {
+    if (c.skip === 'OUTSIDE_WINDOW') continue;
     const list = evaluated.get(c.tab);
     if (list) list.push(c.sourceRow);
     else evaluated.set(c.tab, [c.sourceRow]);
@@ -944,6 +1391,16 @@ async function main() {
   }
 
   let written = 0, failed = 0;
+  /*
+   * Rows a unique index turned away at the moment of insert.
+   *
+   * This should be zero: the occurrence pass above has already decided what
+   * is missing, so anything refused here means the two disagree. Counted
+   * and reported rather than swallowed, because the failure it detects —
+   * the import believing it wrote a movement that is not there — is
+   * otherwise completely silent.
+   */
+  let refused = 0;
   /* Named individually, so a failure is a row and not a range. */
   const rowFailures: Array<{ sourceRow: number; reason: string }> = [];
   const BATCH = 500;
@@ -956,9 +1413,11 @@ async function main() {
       const slice = ready.slice(i, i + BATCH);
       try {
         await tx(async (c) => {
-          for (const m of slice) await insertOne(c, m, run);
+          for (const m of slice) {
+            if (await insertOne(c, m, run, !informational)) written++;
+            else refused++;
+          }
         });
-        written += slice.length;
         if (written % 5000 < BATCH) {
           console.log(`    ${written} / ${ready.length}`);
         }
@@ -982,8 +1441,10 @@ async function main() {
 
         for (const m of slice) {
           try {
-            await tx(async (c) => { await insertOne(c, m, run); });
-            written++;
+            await tx(async (c) => {
+              if (await insertOne(c, m, run, !informational)) written++;
+              else refused++;
+            });
           } catch (rowErr: any) {
             failed++;
             rowFailures.push({
@@ -1003,7 +1464,27 @@ async function main() {
 
   console.log('');
   console.log(`  movements attempted   ${ready.length}`);
+  console.log(`  movements inserted    ${written}`);
   console.log(`  rows that would not insert  ${failed}`);
+  if (refused) {
+    console.log('');
+    console.log(`  ** ${refused} row(s) were turned away by a unique index at`);
+    console.log('     the moment of insert. The occurrence pass had already');
+    console.log('     judged them missing, so the two disagree and this run');
+    console.log('     wrote fewer movements than it reported as ready.');
+    console.log('     Do not treat this import as complete. Re-run the');
+    console.log('     report and reconcile before going any further.');
+    process.exitCode = 1;
+  }
+  if (correctionsStale.length) {
+    console.log('');
+    console.log(`  ** ${correctionsStale.length} recorded correction(s) were `
+      + 'refused because the row');
+    console.log('     they name is no longer the row they were made about.');
+    console.log('     Those movements are not in the ledger. Re-read the');
+    console.log('     decision against the current sheet before re-running.');
+    process.exitCode = 1;
+  }
   if (rowFailures.length) {
     console.log('');
     console.log('  EVERY ROW THAT FAILED, BY ITS OWN ROW NUMBER:');

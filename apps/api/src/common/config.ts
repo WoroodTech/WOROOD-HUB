@@ -183,6 +183,28 @@ export const config = {
       ? 'postgres' as const : 'sheets' as const,
   },
 
+  /**
+   * The earliest business date the operational ledger shows.
+   *
+   * Opening balances come from the agreed stock position, not from replaying
+   * history, so the movements before that position was struck no longer say
+   * anything about what is in the warehouse. They are kept -- patch numbering
+   * and duplicate detection both read the whole ledger, and losing them would
+   * reissue patch numbers that are already in use -- but showing them on the
+   * movements screen would invite somebody to add them up and get a figure
+   * that disagrees with the stock.
+   *
+   * So this hides them, and hides nothing else. It is a display floor on one
+   * read path, not a filter on the data: `nextPatch()` and `alreadyPosted()`
+   * are deliberately not subject to it.
+   *
+   * Empty means no floor, which is what every environment that has not been
+   * cut over should have.
+   */
+  warehouseLedger: {
+    from: process.env.WAREHOUSE_LEDGER_FROM || '',
+  },
+
   attachments: {
     bucket: process.env.S3_ATTACHMENTS_BUCKET || '',
     /* Its own variable, falling back to AWS_REGION. SES and the bucket do not

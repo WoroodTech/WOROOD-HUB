@@ -76,6 +76,7 @@
  */
 import { Injectable } from '@nestjs/common';
 import { QueryRunner, poolRunner } from '../../../common/db';
+import { config } from '../../../common/config';
 import {
   Balance, CodingTables, MovementFilter, MovementRow, PriorPosting,
   WarehouseItem, WarehousePlace, WarehouseReader,
@@ -393,6 +394,23 @@ export class WarehousePgReader extends WarehouseReader {
       args.push(value);
       where.push(sql.replaceAll('$n', `$${args.length}`));
     };
+
+    /*
+     * The operational floor, and only here.
+     *
+     * Movements before the opening balance was struck are kept -- patch
+     * numbering and duplicate detection read the whole ledger and would
+     * otherwise reissue numbers already in use -- but they no longer describe
+     * the stock, because their effect is inside the opening figure. Showing
+     * them on this screen would invite somebody to total the column and get a
+     * number that disagrees with the balance.
+     *
+     * `nextPatch()` and `alreadyPosted()` deliberately do not apply it. This
+     * is a display floor, not a filter on the ledger.
+     */
+    if (config.warehouseLedger.from) {
+      add('m.business_date >= $n::date', config.warehouseLedger.from);
+    }
 
     if (filter.item) add(`${looseOf('i.name')} = $n`, loose(filter.item));
     if (filter.warehouse) add('w.code = $n', filter.warehouse);

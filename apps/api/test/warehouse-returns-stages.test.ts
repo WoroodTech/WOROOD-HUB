@@ -74,6 +74,16 @@ async function wipe() {
      half-way does not poison the next one — which is how this line came to
      be written. */
   await query(`DELETE FROM cat_items WHERE name = 'Ledger Item'`);
+  /* The seeded name decisions and kind rules reference a category by its
+     three-digit code, and a category cannot be removed while one of them
+     names it. Scoped to this suite's own category, for the same reason the
+     deletes around it are. */
+  const scoped = `(SELECT sku_code FROM cat_categories
+                    WHERE name = 'Square Silk Scarf')`;
+  await query(`DELETE FROM wh_ledger_name_decisions
+                WHERE create_sku_code IN ${scoped}`);
+  await query(`DELETE FROM wh_ledger_kind_rules WHERE sku_code IN ${scoped}`);
+  await query(`DELETE FROM cat_sku_counters WHERE sku_code IN ${scoped}`);
   await query(`DELETE FROM cat_categories WHERE name = 'Square Silk Scarf'
                 AND NOT EXISTS (SELECT 1 FROM cat_items i
                                  WHERE i.category_id = cat_categories.id)`);

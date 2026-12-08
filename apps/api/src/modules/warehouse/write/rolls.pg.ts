@@ -358,10 +358,16 @@ export class WarehouseRollsPgService implements BatchReporter {
      * `metres_issued` is zero on every roll the application creates, so this
      * is the same arithmetic as before for anything but a backfilled roll.
      * Migration 0075.
+     *
+     * Read off `wh_roll_availability` rather than `wh_rolls` since 0084.
+     * Fabric on hand is now the agreed opening balance plus what has arrived
+     * since, less what has been issued -- and the backfilled rolls are
+     * excluded from that sum because their fabric is already inside the
+     * opening figure. Summing `wh_rolls` here would report the opening
+     * balance twice over.
      */
     const inStockMetres = Number((await one<any>(
-      `SELECT COALESCE(SUM(metres - metres_issued), 0) AS m
-         FROM wh_rolls WHERE status IN ('In stock', 'Planned')`))?.m ?? 0);
+      `SELECT COALESCE(SUM(metres), 0) AS m FROM wh_roll_availability`))?.m ?? 0);
 
     const pct = (part: number, whole: number) =>
       whole ? Math.round((part / whole) * 1000) / 10 : 0;

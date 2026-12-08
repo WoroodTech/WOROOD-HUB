@@ -81,6 +81,14 @@ async function seed() {
   await query(`DELETE FROM cat_item_skus`);
   await query(`DELETE FROM cat_items`);
   await query(`DELETE FROM cat_sku_counters`);
+  /*
+   * The seeded name decisions and kind rule reference categories by their
+   * three-digit code, so they have to go before the categories do. This
+   * suite builds its own catalogue and must not depend on what the seed
+   * happened to contain.
+   */
+  await query(`DELETE FROM wh_ledger_name_decisions`);
+  await query(`DELETE FROM wh_ledger_kind_rules`);
   await query(`DELETE FROM cat_categories`);
   await query(`DELETE FROM cat_materials`);
   await query(`DELETE FROM core_users WHERE email IN ('amal@test','moataz@test')`);
@@ -616,6 +624,8 @@ async function main() {
   await query(`DELETE FROM wh_operations`);
   await query(`DELETE FROM cat_items`);
   await query(`DELETE FROM cat_sku_counters`);
+  await query(`DELETE FROM wh_ledger_name_decisions`);
+  await query(`DELETE FROM wh_ledger_kind_rules`);
   await query(`DELETE FROM cat_categories`);
   await query(`DELETE FROM cat_materials`);
   await query(`DELETE FROM core_users WHERE email IN ('amal@test','moataz@test')`);

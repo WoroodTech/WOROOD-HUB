@@ -882,6 +882,17 @@ CREATE UNIQUE INDEX wh_movements_source_idx
 Every imported movement carries the spreadsheet, tab and row it came from.
 That is both the traceability and the idempotency key.
 
+> **Superseded by migration 0083.** The row number is traceability but it is
+> *not* an idempotency key, because the warehouse back-fills rows into the
+> middle of the ledger and everything below them shifts down. Over the 5,009
+> rows dated 1–8 December, 995 sat at a number the earlier extract also had
+> but holding different content, and 902 of those already had a movement
+> posted against them — so on this index a re-import would have skipped 902
+> genuine movements in silence. Identity is now the row's *content*
+> (`wh_movements_content_idx`), and this index survives as the non-unique
+> `wh_movements_source_row_idx`, for tracing a figure back to a line in the
+> workbook and nothing more.
+
 `wh_rebuild_balances()` rebuilds the projection in one pass — the plan says
 the backfill loads with the trigger disabled and rebuilds at the end, and
 writing it as a function means the reconciliation checks the projection with
@@ -2487,6 +2498,14 @@ a rehearsal import and a production import both present — and guessing there
 would attach a correction to the wrong movement, which is the exact thing row
 numbers were abandoned for.
 
+> **Since migration 0083** the row number is no longer unique, so the
+> "more than one" branch is reachable within a single workbook: a row that
+> shifted now holds the movement that used to be there and the one that is
+> there now. Nothing breaks — `resolveSheetRow` already checks the count at
+> runtime rather than trusting the index, and refuses instead of guessing,
+> which is the behaviour that was wanted all along. What changes is that an
+> old approval naming such a row must now name the movement itself.
+
 ### Net effect, not row count
 
 A correction turns one movement into three and moves no stock. Anything
@@ -2777,3 +2796,168 @@ at cutover, and not before.
 both apps; both production builds clean. Reconciliation on the rehearsal
 database: **7 of 8 checks pass**, the eighth being the 31 undecided
 quarantine rows.
+
+---
+
+## Step 30 — the opening-balance model
+
+The movement-history backfill is no longer how stock gets into PostgreSQL.
+Replaying the ledger and reading the warehouse's own summary are two
+different numbers — the ledger says WH-02 holds 26,739 and the summary says
+28,689 — and the summary is the one the business stands behind. So the
+agreed position is imported directly, and the history is kept for reference
+without touching a balance.
+
+Four pieces, all local, none executed against production:
+
+- **`0082_movement_affects_balance.sql`** — `affects_balance` on
+  `wh_movements`, read by the projection trigger and by
+  `wh_rebuild_balances()`, with a trigger that refuses a casual change to
+  it. Defaults to `true`, so applying the migration changes no balance.
+- **`0083_movement_content_identity.sql`** — identity by content rather than
+  row number. See [MOVEMENT_IDENTITY.md](MOVEMENT_IDENTITY.md); the short
+  version is that the old unique index would have silently dropped 902
+  genuine December movements.
+- **`0084_roll_opening_balances.sql`** — `wh_roll_balances`, and
+  `wh_rolls.affects_balance` **generated** from `legacy_source_row` rather
+  than set by an UPDATE, so the rule also holds for rolls imported after the
+  migration ran. It did not, at first; the test caught 50 metres appearing
+  from nowhere.
+- **`migration/import-catalogue.ts`** and **`migration/opening-balance.ts`**,
+  plus a date window and an `--informational` mode on `backfill-ledger.ts`.
+
+### The switchover is one transaction
+
+`opening-balance.ts --apply` retires the history, posts the agreed figures,
+writes the fabric balances and rebuilds the projection together. Separately,
+in either order, there is a window where every balance in the warehouse
+reads zero or reads double, and neither looks like an error from outside.
+
+### Three faults this pass found in its own work
+
+- **`reconcile.ts` was a third implementation of "what a balance is"** and
+  summed `wh_movements` unfiltered, which after 0082 would have reported
+  phantom drift at the cutover gate. Found by grepping for
+  `SUM(qty_in - qty_out)`.
+- **The first `wh_roll_availability` silently dropped 300 m of fabric** by
+  requiring a catalogue entry. Caught by `warehouse-read-path`.
+- **Dropping the old unique index left every non-ledger tab with no
+  duplicate protection at all.** The old rule is now kept, as a partial
+  index, for exactly the rows the new one does not reach.
+
+### Verification
+
+**2,064 assertions across 34 suites, 0 failing**, each suite on its own
+freshly migrated database; `tsc --noEmit` clean. The four fixture failures
+that predated this work — `item-create`, `ledger-write`, `read-path`,
+`returns-stages`, all of them foreign-key violations against seeded
+reference data — are **fixed**, not excluded.
+
+The execution plan is [OPENING_BALANCE_EXECUTION_PLAN.md](OPENING_BALANCE_EXECUTION_PLAN.md).
+
+---
+
+## Step 31 — two codes, nineteen names, and a null that cost 59,609 units
+
+### A code can live in two places, and two of them do
+
+`17AD10` and `57AD10` hold 514 units on ` Warehouses Summury` and no
+`cat_items` row carries either. They are not missing data: a review of
+7 December 2026 recorded each as an alias of an existing item, in
+`cat_item_names.legacy_code`, having decided that `--` and `Bamboo` name one
+product. The importers read only `cat_items.legacy_item_code`, so they saw
+two unknown codes and refused the stock.
+
+An earlier draft of the execution plan proposed a code transposition. It was
+written before the alias table was found, and it is withdrawn.
+
+`legacy-codes.ts` is now the single index of every legacy code that resolves
+to an item, built from both tables, shared by `import-catalogue.ts`,
+`opening-balance.ts` and `reconcile.ts`. A second implementation inside the
+reconciliation would have made it a check on itself. Of 303 distinct codes
+reachable across both tables, exactly two are reachable only through the
+alias table — which is why it is an index rather than a special case: the
+next review that merges two codes writes the alias in the same place.
+
+§2b of the reconciliation now aggregates expected stock **by item and
+place** rather than by code. Keyed by code it would have reported the merge
+as a mismatch plus a missing.
+
+### Nineteen ledger names, recorded rather than inferred
+
+104 December movements carry names the summary tab never uses. The catalogue
+importer now writes the 19 approved decisions to `wh_item_name_map` in the
+same run that creates the items — a separate step can be skipped, and
+skipping it loses the rows in silence. Each is resolved by *code*, through
+the same shared index, so a decision cannot point at an item carrying a
+different code; a name already decided onto another item is reported and
+left alone.
+
+A decision whose code the workbook being imported never mentions is reported
+as not applicable rather than failed, so the importer still runs against a
+test fixture or a second sheet.
+
+### `kind <> 'Open Balance'` does not match a null
+
+1,491 backfilled movements have no `kind`, because the ledger tab leaves
+`Tr. Kind` blank. The retirement skipped every one of them and they kept
+building the balances on top of the opening position meant to replace them:
+101,871 units instead of 42,262, in a step the plan calls irreversible. The
+dry run could not show it either — it counted with the same predicate.
+
+Both statements in `opening-balance.ts` and all three cell-level exclusions
+in `reconcile.ts` now use `IS DISTINCT FROM`. A fixture movement with a null
+`kind` holds them there.
+
+### The reconciliation was comparing two different runs
+
+Row accounting compares staged rows against what the transform made of them.
+Run against a fresh extract taken to get the summary tab, it reported 699
+`Workshop` rows unaccounted for that were perfectly well accounted for under
+the run that loaded them. The transform-shaped checks now follow
+`wh_transform_runs` back to the import run the transform actually read,
+while the opening-balance checks use the run the operator named. Both ids
+are printed.
+
+The warning this replaced was blamed on a narrow extract. A full read-only
+extract — 60,102 rows across 7 tabs — shows `Rolls Workshop` and
+`Rolls Register` do not exist in the workbook at all and never have.
+
+### Measured, on a production-shaped copy
+
+42,262 units across 823 places; 15,527.79 metres across 80 fabric SKUs; 315
+job orders, 23 of them open; 522 rolls; `WGS-220003` 532 and `WGS-220026`
+48; `141AL12` 11 units at WH-02 / Local with `WLS-400027`; 104 December
+movements on the 19 names, none affecting a balance; 0 duplicate legacy
+codes. Every importer run a second time wrote nothing.
+
+### A warehouse the sheet never recorded
+
+Two `Scarves Inventory` rows entered the morning of the extract carry no
+warehouse: the out leg of a transfer whose Defect in legs name WH-04 and
+total exactly the out quantity. WoRood approved **WH-02 / Local** for both
+as an operational assumption, to be corrected by a manual Transfer if it
+turns out otherwise.
+
+It is recorded as two `IMPORT_AS` decisions rather than written into the
+import. The sheet is not touched, the cells stay blank, and the quarantined
+copy of each row keeps every cell as it was read.
+
+`IMPORT_AS` had been in the vocabulary since 0065 and nothing had ever acted
+on a payload, so recording one would have settled the gate without importing
+anything — passing by assertion, which is the failure 0065 exists to stop.
+`backfill-ledger.ts` now applies the correction, and guards it: a decision is
+keyed on (tab, source row, reason), which are stable facts about the source
+but not an identity. This database already holds two earlier movements at
+exactly those row numbers, from an extract taken before the sheet grew. So
+each decision pins nine cells of the row it was made about, checked when the
+decision is recorded and again at every import. A row that no longer matches
+is not imported, the mismatching columns are named, and the run exits
+non-zero.
+
+### Verification
+
+**2,125 assertions across 34 suites, 0 failing, 0 skipped**, each suite on
+its own database cloned from a freshly migrated template; `tsc --noEmit`
+clean. `reconcile.ts` against the full extract: **11 passed, 0 failed,
+0 blocked — CLEAN**.
