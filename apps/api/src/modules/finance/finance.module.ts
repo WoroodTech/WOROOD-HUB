@@ -28,7 +28,7 @@ import { FinanceImportService } from './migration/import.service';
 import { SheetsClient } from './sheets/sheets-client';
 import { SheetsWorker } from './sheets/sheets-worker';
 import {
-  AddNote, CreateRequest, DecideRequest, ListRequests, RequestEdit,
+  AddNote, CreateRequest, DecideRequest, HoldRequest, ListRequests, RequestEdit,
   CashFlowQuery, DraftPurchaseOrder, RecordPayment, RequestFileUpload,
   ReversePayment, UpdateRequest,
 } from './dto';
@@ -198,6 +198,23 @@ export class FinanceController {
       (dto as any).purchaseOrder);
   }
 
+  /* The other two things the desk holding a step can do. No @Permissions here
+     either, and for the same reason as `decide` above: a department manager
+     holds no finance permission, and whether this person may stop this
+     request depends on the state it is in. `canHold`/`canRelease` defer to
+     `canDecide`, so the answer is the same one the Approve button gets. */
+  @Post('requests/:id/hold')
+  hold(@CurrentUser() p: Principal, @Param('id', ParseUUIDPipe) id: string,
+       @Body() dto: HoldRequest) {
+    return this.requests.hold(p, id, dto.reason ?? '');
+  }
+
+  @Post('requests/:id/release')
+  release(@CurrentUser() p: Principal, @Param('id', ParseUUIDPipe) id: string,
+          @Body() dto: HoldRequest) {
+    return this.requests.release(p, id, dto.reason);
+  }
+
   @Delete('requests/:id')
   remove(@CurrentUser() p: Principal, @Param('id', ParseUUIDPipe) id: string) {
     return this.requests.remove(p, id);
@@ -315,6 +332,24 @@ export class FinanceController {
    * the thing, price it, and commit to the supplier — and Finance pays
    * against the order afterwards. Leaving `finance.request.manage` here let
    * Finance raise one too, which is the wrong desk doing the committing.
+   */
+  @Get('purchase-orders/next-number')
+  @Permissions('finance.purchases.decide')
+  nextPurchaseOrderNumber(@CurrentUser() p: Principal) {
+    return this.purchaseOrders.nextPurchaseOrderNumber(p);
+  }
+
+  /**
+   * The old shape, kept so an open tab mid-approval does not break on deploy.
+   *
+   * The number has not been per-supplier since `nextPurchaseOrderNumber` was
+   * corrected — Zoho keeps one series across the whole organisation — so
+   * `vendorId` is read and ignored. The portal was calling this with the
+   * literal text `next-po-number` in that position, which worked only because
+   * nothing looks at it. `purchase-orders/next-number` above says what it
+   * does; this stays until the next release and then goes.
+   *
+   * @deprecated Use GET /finance/purchase-orders/next-number.
    */
   @Get('vendors/:vendorId/next-reference')
   @Permissions('finance.purchases.decide')

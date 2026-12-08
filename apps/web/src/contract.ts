@@ -872,9 +872,13 @@ export interface AnnouncementUploadTicket {
 
 /* ---------------------------------------------------------------- finance */
 
-/** What a request is called, from its approval state and its payment state. */
+/**
+ * What a request is called, from its approval state, its payment state and
+ * whether it is on hold.
+ */
 export type RequestLabel =
-  | 'Draft' | 'Open' | 'In Progress' | 'Partial Pay' | 'Complete' | 'Rejected';
+  | 'Draft' | 'Open' | 'On Hold' | 'In Progress' | 'Partial Pay' | 'Complete'
+  | 'Rejected';
 
 export type ApprovalState =
   | 'DRAFT' | 'MANAGER_PENDING' | 'PURCHASES_PENDING' | 'FINANCE_PENDING'
@@ -899,7 +903,14 @@ export interface FinanceDepartment {
 
 export interface FinanceApproval {
   step: 'MANAGER' | 'PURCHASES' | 'FINANCE';
-  decision: 'APPROVED' | 'REJECTED';
+  /**
+   * HELD and RELEASED sit on the trail alongside the decisions.
+   *
+   * A hold is not a decision — the request has not moved — but leaving it off
+   * the trail is what made a request stopped for three weeks read as one that
+   * took three weeks to approve.
+   */
+  decision: 'APPROVED' | 'REJECTED' | 'HELD' | 'RELEASED';
   reason: string | null;
   decidedBy: string;
   /** What the amount was when this decision was taken. */
@@ -960,10 +971,24 @@ export interface FinanceRequest {
    * A lite department (Office, Workshop, Warehouse) never sees money anywhere.
    */
   hidden?: string[];
+  /**
+   * Stopped at its step, waiting on something outside the portal.
+   *
+   * Orthogonal to `approvalState`, which still says which desk has it: a held
+   * request has not moved and is approved from exactly where it stands. `held`
+   * is the flag; the other three say who stopped it, when, and why — and the
+   * reason is the part that saves the requester a phone call.
+   */
+  held: boolean;
+  heldAt: string | null;
+  heldBy: string | null;
+  holdReason: string | null;
   /* Decided by the server, not by hiding buttons. */
   canDecide: boolean;
   canEdit: boolean;
   canDelete: boolean;
+  canHold: boolean;
+  canRelease: boolean;
 }
 
 export interface FinanceRequestDetail extends FinanceRequest {
