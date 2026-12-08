@@ -136,7 +136,9 @@ export function lensFor(p: Principal, f: ViewerFacts): Lens {
  * it. `hidden` says which were taken away, so a screen can say "not shown"
  * rather than inventing a zero.
  */
-export function project<T extends Record<string, any>>(row: T, lens: Lens): T {
+export function project<T extends Record<string, any>>(
+  row: T, lens: Lens,
+): T & { hidden?: string[] } {
   const out: Record<string, any> = { ...row };
   const hidden: string[] = [];
 

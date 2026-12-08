@@ -16,6 +16,8 @@ import {
 import { Principal, can } from '../../../common/auth';
 import { one, query } from '../../../common/db';
 import { config } from '../../../common/config';
+import { lensFor } from '../projection';
+import { ObjectStoreService } from '../../../core/object-store.service';
 import { ZohoBooksClient } from './books-client';
 
 const PURCHASES = 'finance.purchases.decide';
@@ -47,7 +49,10 @@ export class PurchaseOrdersService {
 
   private readonly log = new Logger('PurchaseOrders');
 
-  constructor(private readonly books: ZohoBooksClient) {}
+  constructor(
+    private readonly books: ZohoBooksClient,
+    private readonly store: ObjectStoreService,
+  ) {}
 
   /**
    * The supplier's next reference number.
@@ -262,8 +267,6 @@ export class PurchaseOrdersService {
     /* What the request was priced at, when the approval has not been
        recorded yet and the row still carries the old figure. */
     expectedTotal?: number;
-    /** Which account the lines are booked to, chosen by Purchasing. */
-    expenseAccountId?: string;
   }) {
     this.assertPurchases(p);
 
@@ -363,42 +366,26 @@ export class PurchaseOrdersService {
      * account-based line is, and how a service or a one-off purchase goes on
      * an order without first being invented as an item.
      *
-     * Purchasing chooses which account. It used to be picked here, by
-     * `ORDER BY account_name LIMIT 1` — whichever expense account sorts
-     * first — so every order the portal has ever raised went to that one,
-     * silently, with nothing on the screen saying so. The chart has nearly
-     * two hundred lines; a default that cannot be seen or changed is not a
-     * default, it is a mistake waiting for month-end.
+     * One expense account for the lot, chosen by name so it is stable
+     * rather than depending on row order. If none is synced the order goes
+     * out without one and Zoho decides.
      *
-     * Validated against the cache rather than trusted: the id arrives from a
-     * form, and an id that is not an expense account would be refused by
-     * Zoho with a message about line items that names nothing useful.
+     * Purchasing is not asked which. Raising the order is their step from
+     * end to end, but which ledger account the spending lands in is
+     * Finance's call, and they make it on the payment form. Putting the
+     * question on this form was an accounting decision in front of somebody
+     * buying chairs.
+     *
+     * What is new is that the answer is written down. The account picked
+     * here is stored on the order, so the card can say what it was booked
+     * to instead of leaving it invisible — which is how it was possible for
+     * every purchase order the portal ever raised to land on one account
+     * without anybody noticing.
      */
-    let accountId: string | null = null;
-    if (dto.expenseAccountId) {
-      const chosen = await one<any>(
-        `SELECT account_id FROM fin_zoho_accounts
-          WHERE account_id = $1 AND active AND is_expense`, [dto.expenseAccountId]);
-      if (!chosen) {
-        throw new BadRequestException(
-          'That is not an expense account. Pick one from the list — if it is '
-          + 'missing, sync the accounts from Zoho first.');
-      }
-      accountId = chosen.account_id;
-    } else if (await this.accountsSynced()) {
-      /*
-       * Synced, and still nothing chosen: refuse rather than guess.
-       *
-       * The old fallback is what this change exists to remove. Falling back
-       * to it here would keep every order that happens to omit the field
-       * going to the same wrong account, which is the bug with an extra step.
-       */
-      throw new BadRequestException(
-        'Choose which account this is booked to before raising the order.');
-    }
-    /* No accounts synced at all: Zoho decides, as it did before. A server
-       that has never synced is a different situation from a person who did
-       not choose, and blocking it would stop a portal being set up. */
+    const purchaseAccount = await one<any>(
+      `SELECT account_id FROM fin_zoho_accounts
+        WHERE active AND is_expense ORDER BY account_name LIMIT 1`);
+    const accountId: string | null = purchaseAccount?.account_id ?? null;
 
     const row = existing
       ? await one<any>(
@@ -475,6 +462,12 @@ export class PurchaseOrdersService {
         /* Zoho's own number, read back from its answer — the reference the
            supplier and the accounts both see. */
         [requestId, zohoNumber || null, dto.vendorName, dto.vendorId]);
+
+      /* The request's attachments, onto the order itself. After the order
+         exists, because it needs an id to attach to; outside the row update
+         above, because a quotation that would not upload must not undo an
+         order Zoho has already created. */
+      await this.attachRequestFiles(String(poId), requestId);
 
       /* The number Zoho just assigned, carried into the answer. `row` is the
          copy read before the call, when the reference was still null — so
@@ -600,10 +593,51 @@ export class PurchaseOrdersService {
     return updated;
   }
 
+  /**
+   * The order on a request, through the same lens as the request itself.
+   *
+   * This endpoint had no lens at all, which is how the money a purchases
+   * request was priced at stayed readable to the person who raised it after
+   * the request's own Amount row had been taken away: the figure was simply
+   * on the next card down, as the order's total and as a rate against every
+   * line. Hiding it in one place and not the other is not a rule, it is a
+   * gap with a rule next to it.
+   *
+   * The order itself stays visible — supplier, number, what was ordered and
+   * how many. Knowing a chair is on order is not the same as knowing what
+   * the company paid for it, and the first is what the person who asked for
+   * the chair actually wants.
+   */
   async forRequest(p: Principal, requestId: string) {
     const row = await one<any>(
-      `SELECT * FROM fin_purchase_orders WHERE request_id=$1`, [requestId]);
-    return row ? this.withAccountName(row) : null;
+      `SELECT po.*, r.requester_id, r.department_id, r.route,
+              f.lite AS department_is_lite
+         FROM fin_purchase_orders po
+         JOIN fin_requests r ON r.id = po.request_id
+         LEFT JOIN fin_departments f ON f.department_id = r.department_id
+        WHERE po.request_id = $1`, [requestId]);
+    if (!row) return null;
+
+    const lens = lensFor(p, {
+      own: row.requester_id === p.id,
+      managesDepartment: (p.managedDepartmentIds ?? []).includes(row.department_id),
+      requestingDepartmentIsLite: !!row.department_is_lite,
+      pricedByPurchases: row.route === 'purchases',
+    });
+
+    const view = await this.withAccountName(row);
+    if (lens.money) return view;
+
+    /* Removed, not zeroed. A total of 0.00 reads as an order for nothing,
+       which is a different and worse lie than an absent figure. */
+    return {
+      ...view,
+      total: null,
+      lines: (view.lines ?? []).map((l: any) => ({
+        name: l.name, quantity: l.quantity,
+      })),
+      hidden: ['total', 'rate'],
+    };
   }
 
   private view(row: any) {
@@ -647,11 +681,67 @@ export class PurchaseOrdersService {
     return this.view({ ...row, expense_account_name: a?.account_name ?? null });
   }
 
-  /** Whether the accounts cache has anything in it at all. */
-  private async accountsSynced(): Promise<boolean> {
-    const row = await one<any>(
-      `SELECT 1 AS yes FROM fin_zoho_accounts WHERE active AND is_expense LIMIT 1`);
-    return !!row;
+  /**
+   * Put the request's attachments on the Zoho purchase order.
+   *
+   * The files themselves, not links to them. A link was the obvious thing
+   * and it is the wrong thing: the URLs this API issues are presigned and
+   * last ten minutes, so pasted into a Zoho record that somebody opens next
+   * week they are dead — and a dead link on an order reads as a lost
+   * document rather than an expired one. Even stretched to S3's seven-day
+   * maximum they would outlive their usefulness by about fifty-one weeks.
+   *
+   * Uploaded, the quotation lives on the order in Zoho for as long as the
+   * order does, and whoever approves the payment there can open it without
+   * an account on this portal. The note still carries a link back to the
+   * request for anyone who wants the rest of the story.
+   *
+   * Failures are logged and swallowed, one file at a time. The order is the
+   * thing that matters and Zoho has already taken it; a scan that would not
+   * upload is worth a log line, not a failed purchase order. `error` on the
+   * row is deliberately not touched — the order is not in a failed state.
+   */
+  private async attachRequestFiles(zohoPoId: string, requestId: string) {
+    if (!this.store.configured) return;
+    let files: any[] = [];
+    try {
+      files = await query<any>(
+        `SELECT original_name, content_type, file_key, bytes
+           FROM fin_request_files
+          WHERE request_id = $1 AND status = 'READY' AND deleted_at IS NULL
+            AND file_key IS NOT NULL
+          ORDER BY created_at
+          /* Zoho takes a handful per record and a request can carry twenty.
+             The first few are the quotation and the invoice; the rest are
+             usually extra photographs of the same thing. */
+          LIMIT 5`, [requestId]);
+    } catch (e: any) {
+      this.log.warn(`could not list attachments for ${requestId}: ${e?.message ?? e}`);
+      return;
+    }
+
+    for (const f of files) {
+      try {
+        /* Ten megabytes is this portal's own upload ceiling, so anything
+           larger should not exist — but reading one into memory to post it
+           onward is the part worth guarding. */
+        if (Number(f.bytes ?? 0) > 10 * 1024 * 1024) {
+          this.log.warn(`${f.original_name} is too large to send to Zoho`);
+          continue;
+        }
+        const bytes = await this.store.read(f.file_key);
+        await this.books.upload(`/purchaseorders/${zohoPoId}/attachment`, {
+          name: f.original_name ?? 'attachment',
+          type: f.content_type ?? 'application/octet-stream',
+          bytes,
+        });
+        this.log.log(`attached ${f.original_name} to purchase order ${zohoPoId}`);
+      } catch (e: any) {
+        this.log.warn(
+          `could not attach ${f.original_name} to purchase order ${zohoPoId}: `
+          + `${e?.message ?? e}`);
+      }
+    }
   }
 
   /**

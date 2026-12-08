@@ -1223,7 +1223,8 @@ export interface PurchaseOrder {
   vendorName: string;
   /** Continues the supplier's own numbering; computed from their bills. */
   reference: string | null;
-  lines: PurchaseOrderLine[];
+  /** `rate` is absent for a reader who may not see money. */
+  lines: Array<Partial<PurchaseOrderLine> & { name: string; quantity: number }>;
   total: number | null;
   status: 'PENDING' | 'DRAFTED' | 'FAILED';
   zohoPoId: string | null;
@@ -1243,6 +1244,14 @@ export interface PurchaseOrder {
   expenseAccountName: string | null;
   error: string | null;
   createdAt: string | null;
+  /**
+   * Money taken off this order for this reader, not blanked.
+   *
+   * Contains 'total' and 'rate' when the person is not entitled to the
+   * figures -- the requester on a purchases-routed request, or anyone in a
+   * department that never sees money. Same shape as FinanceRequest.hidden.
+   */
+  hidden?: string[];
 }
 
 export interface ZohoVendor {

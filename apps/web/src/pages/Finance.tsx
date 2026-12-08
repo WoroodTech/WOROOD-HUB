@@ -847,19 +847,6 @@ export function FinanceRequestPage() {
   const [poLines, setPoLines] = useState<POLine[]>(
     [{ name: '', quantity: '1', rate: '' }]);
 
-  /* Which Zoho account the order's lines are booked to. Chosen here rather
-     than guessed on the server, which is what used to happen. */
-  const [poAccount, setPoAccount] = useState('');
-
-  /* Whether choosing one is even possible on this server. Only used to
-     decide whether the Approve button may insist on it. */
-  const expenseAccountsReady = useQuery({
-    queryKey: qk.financeZohoAccounts,
-    queryFn: () => api<ZohoAccountLists>('/finance/zoho/accounts'),
-    staleTime: 60 * 60_000,
-    select: (d) => d.expense.length > 0,
-  });
-
   /**
    * Why Approve is not available yet.
    *
@@ -873,13 +860,6 @@ export function FinanceRequestPage() {
     const filled = poLines.filter((l) => l.name.trim());
     if (!filled.length) return 'Add what is being bought.';
     if (filled.some((l) => !(Number(l.rate) > 0))) return 'Every line needs a rate.';
-    /* Said here rather than discovered on submit. The server refuses an
-       order with no account once the chart has been synced, and finding
-       that out by pressing Approve and reading an error is a worse way to
-       learn it than a disabled button that explains itself. */
-    if (expenseAccountsReady.data && !poAccount) {
-      return 'Choose which account this is booked to.';
-    }
 
     const total = filled.reduce(
       (n, l) => n + (Number(l.quantity) || 0) * (Number(l.rate) || 0), 0);
@@ -953,13 +933,9 @@ export function FinanceRequestPage() {
               && pricing.type === 'Vendors Payments'
             ? {
               purchaseOrder: {
-                /* The supplier is NOT sent here: it travels in `pricing`
-                   above, and sending it twice would let the two disagree
-                   about who is being paid with nothing to say which is
-                   right. The account is different — it belongs to the order,
-                   not to the request's pricing, and nothing else carries
-                   it. */
-                expenseAccountId: poAccount || undefined,
+                /* Lines only. The supplier travels in `pricing` above, and
+                   sending it twice would let the two disagree about who is
+                   being paid with nothing to say which is right. */
                 lines: poLines
                   .filter((l) => l.name.trim())
                   .map((l) => ({
@@ -1166,8 +1142,6 @@ export function FinanceRequestPage() {
               expectedTotal={Number(pricing.requestedAmount) || 0}
               lines={poLines}
               onChange={setPoLines}
-              expenseAccount={poAccount}
-              onExpenseAccount={setPoAccount}
             />
           ) : null}
 
@@ -1956,7 +1930,9 @@ function PaymentsCard({ requestId, requestType, data, canRecord, onChanged }: {
           ...(zohoReady ? {
             zohoPaidThroughAccountId: payFrom || undefined,
             ...(isPettyCash ? { zohoToAccountId: custodyTo || undefined } : {}),
-            ...(!isPettyCash && !isVendorPayment
+            /* Sent for a vendor payment too, where it is recorded rather
+               than posted — Zoho books those against the supplier. */
+            ...(!isPettyCash
               ? { zohoExpenseAccountId: expenseAccount || undefined } : {}),
           } : {}),
         },
@@ -2082,9 +2058,29 @@ function PaymentsCard({ requestId, requestType, data, canRecord, onChanged }: {
                         value: a.id, label: a.name,
                       }))} />
                   </label>
-                ) : isVendorPayment ? null : (
+                ) : (
+                  /*
+                   * Shown for a vendor payment too, which it was not before.
+                   *
+                   * The branch here used to be `isVendorPayment ? null :`,
+                   * so the field vanished on exactly the requests that come
+                   * from Purchasing — every one of those is typed Vendors
+                   * Payments. Finance opened the payment form on a purchase
+                   * they had just approved and found nowhere to say what it
+                   * was spending on, which is why it looked as though the
+                   * field had been deleted.
+                   *
+                   * Optional rather than required on a vendor payment: Zoho
+                   * books that against the supplier rather than an expense
+                   * line, so this records Finance's answer in the portal and
+                   * does not hold the payment up when it is left blank.
+                   */
                   <label className="field">
-                    <span className="field__label">Expense account</span>
+                    <span className="field__label">
+                      Expense account
+                      {isVendorPayment
+                        ? <span className="field__opt"> optional</span> : null}
+                    </span>
                     <SearchSelect
                       value={expenseAccount} onChange={setExpenseAccount}
                       placeholder="Search expense accounts…"
@@ -2115,6 +2111,9 @@ function PaymentsCard({ requestId, requestType, data, canRecord, onChanged }: {
                          would be recorded and then sit dead in the queue. */
                       || (zohoReady && (!payFrom
                         || (isPettyCash && !custodyTo)
+                        /* Not required on a vendor payment: Zoho has
+                           nowhere to put it there, so insisting would block
+                           a payment over a field that changes nothing. */
                         || (!isPettyCash && !isVendorPayment && !expenseAccount)))}
                     onClick={() => void record()}>
               {busy ? 'Recording…' : 'Record payment'}
@@ -2230,34 +2229,22 @@ export interface POLine { name: string; quantity: string; rate: string }
  */
 function PurchaseOrderFields({
   vendorName, expectedTotal, lines, onChange,
-  expenseAccount, onExpenseAccount,
 }: {
   vendorName: string;
   expectedTotal: number;
   lines: POLine[];
   onChange: (lines: POLine[]) => void;
-  /** Which Zoho account the lines are booked to. */
-  expenseAccount: string;
-  onExpenseAccount: (id: string) => void;
 }) {
   /*
-   * The expense accounts, for the chooser below.
+   * No expense-account chooser here, deliberately.
    *
-   * This field is new on the order, and it is replacing something that was
-   * never visible: the server used to book every purchase order to whichever
-   * expense account sorted first by name, out of a chart of nearly two
-   * hundred, with nothing anywhere saying which. Finance found out at
-   * month-end.
-   *
-   * The same list and the same control as the payment form uses, so the two
-   * places a person picks an account behave identically.
+   * It was briefly added to this form and that was the wrong desk. The
+   * purchase order belongs to Purchasing from end to end — they source it,
+   * price it and raise it — and which ledger account the spending lands in
+   * is Finance's call, made on the payment form where it has always been
+   * made. Asking Purchasing for it put an accounting decision in front of
+   * somebody who is buying chairs.
    */
-  const accounts = useQuery({
-    queryKey: qk.financeZohoAccounts,
-    queryFn: () => api<ZohoAccountLists>('/finance/zoho/accounts'),
-    staleTime: 60 * 60_000,
-  });
-  const expenseAccounts = accounts.data?.expense ?? [];
   /*
    * The next number, read as soon as the fields appear.
    *
@@ -2327,40 +2314,6 @@ function PurchaseOrderFields({
           </p>
         </label>
       </div>
-
-      {/*
-        * Which account this is booked to, directly under the supplier.
-        *
-        * Beside the two fixed fields above rather than down among the lines,
-        * because it describes the order as a whole: one account for every
-        * line on it, the same way the payment form asks once.
-        *
-        * Hidden entirely when nothing is synced, rather than shown empty. A
-        * server with no Zoho connection can still raise the order — the
-        * server lets that through — and an empty dropdown would read as a
-        * required field nobody can fill.
-        */}
-      {expenseAccounts.length ? (
-        <div className="formrow">
-          <label className="field field--wide">
-            <span className="field__label">
-              Expense account{' '}
-              <span className="field__opt">what this is booked to in Zoho</span>
-            </span>
-            <SearchSelect
-              value={expenseAccount} onChange={onExpenseAccount}
-              placeholder="Search expense accounts…"
-              options={expenseAccounts.map((a) => ({
-                value: a.id, label: a.name,
-              }))} />
-          </label>
-        </div>
-      ) : accounts.isFetched ? (
-        <p className="field__hint">
-          No expense accounts have been synced from Zoho, so Zoho will decide
-          where this is booked. Sync the accounts to choose.
-        </p>
-      ) : null}
 
       <div className="polines polines--edit">
         {lines.map((l, i) => (
@@ -2443,7 +2396,14 @@ function PurchaseOrderCard({ requestId }: { requestId: string }) {
         <dt>Number</dt>
         <dd><strong>{order.zohoPoNumber ?? order.reference ?? '—'}</strong></dd>
         <dt>Supplier</dt><dd>{order.vendorName}</dd>
-        <dt>Total</dt><dd>{order.total !== null ? money(order.total) : '—'}</dd>
+        {/* Absent, not em-dashed, for a reader who may not see money: a
+            dash in a Total row reads as "nobody has costed it yet". */}
+        {order.hidden?.includes('total') ? null : (
+          <>
+            <dt>Total</dt>
+            <dd>{order.total !== null ? money(order.total) : '—'}</dd>
+          </>
+        )}
         <dt>Status</dt>
         <dd>
           {order.issuedAt
@@ -2457,44 +2417,55 @@ function PurchaseOrderCard({ requestId }: { requestId: string }) {
           {order.lines.map((l, i) => (
             <li key={i}>
               <span>{l.name}</span>
-              <span className="muted">{l.quantity} × {money(l.rate)}</span>
+              {/* What was ordered and how many, always. What each one cost,
+                  only for the people entitled to the figure — otherwise the
+                  total taken off the row above is simply re-readable here,
+                  one multiplication later. */}
+              <span className="muted">
+                {l.rate === undefined
+                  ? `× ${l.quantity}`
+                  : `${l.quantity} × ${money(l.rate)}`}
+              </span>
             </li>
           ))}
         </ul>
       ) : null}
 
-      {order.expenseAccountName ? (
-        <p className="field__hint">
-          Booked to <strong>{order.expenseAccountName}</strong>.
-        </p>
-      ) : null}
-
       {/*
-        * The "Mark as received" button is gone; everything else here stayed.
+        * One hint paragraph, not two stacked.
         *
+        * `.field__hint` carries `margin-top: -8px` so it tucks under the
+        * field above it. Two in a row therefore each pull up by eight pixels
+        * and land on top of each other — which is exactly what happened when
+        * "Booked to …" was added as its own paragraph above this one, with
+        * the two lines overprinting and neither readable.
+        *
+        * The ledger account is also money's business: it is shown to the
+        * people who see the figures and left off for everybody else, on the
+        * same lens that removes the total. Which account a purchase lands in
+        * is bookkeeping, and the person who asked for the chair has no more
+        * use for it than for the price.
+        *
+        * The "Mark as received" button is gone; everything else here stayed.
         * Issuing the order is no longer a button because it is no longer a
         * separate act: Finance approving the request issues it, which is the
-        * moment it actually becomes an order the supplier is held to. A
-        * button for it meant Purchasing could issue an order Finance had not
-        * approved yet, and that somebody forgetting to press it left a real
-        * commitment sitting in Zoho as a draft.
-        *
-        * So this card reports the state rather than offering to change it,
-        * and says which of the two moments it is waiting for. The route
-        * behind the old button still exists for anything scripted against
-        * it; nothing in the portal calls it.
+        * moment it becomes an order the supplier is held to. A button for it
+        * meant Purchasing could issue an order Finance had not approved yet,
+        * and that somebody forgetting to press it left a real commitment
+        * sitting in Zoho as a draft. The route behind it still exists for
+        * anything scripted against it; nothing in the portal calls it.
         */}
-      {order.issuedAt ? (
-        <p className="field__hint">
-          Issued in Zoho when Finance approved. Billing and payment are done
-          there.
-        </p>
-      ) : (
-        <p className="field__hint">
-          A draft in Zoho. It is issued automatically when Finance approves
-          the request — no bill is raised and the order is not closed.
-        </p>
-      )}
+      <p className="field__hint">
+        {order.issuedAt
+          ? 'Issued in Zoho when Finance approved. Billing and payment are '
+            + 'done there.'
+          : 'A draft in Zoho. It is issued automatically when Finance '
+            + 'approves the request — no bill is raised and the order is not '
+            + 'closed.'}
+        {order.expenseAccountName && !order.hidden?.includes('total') ? (
+          <> Booked to <strong>{order.expenseAccountName}</strong>.</>
+        ) : null}
+      </p>
     </Card>
   );
 }

@@ -345,7 +345,7 @@ export class FinanceRequestsService {
      * an order name a supplier the request does not, and the two would
      * disagree about who is being paid with nothing to say which is right.
      */
-    purchaseOrder?: { lines: PurchaseOrderLine[]; expenseAccountId?: string },
+    purchaseOrder?: { lines: PurchaseOrderLine[] },
   ) {
     /*
      * A vendor-payment approval and its order are one operation.
@@ -369,7 +369,6 @@ export class FinanceRequestsService {
         vendorName: prepared.priced!.vendorName,
         lines: purchaseOrder!.lines,
         expectedTotal: prepared.priced!.requestedAmount,
-        expenseAccountId: purchaseOrder!.expenseAccountId,
       });
     }
 
@@ -1014,14 +1013,27 @@ export class FinanceRequestsService {
       || (financeEyes && !departmentPrivate);
     if (!maySee) throw new NotFoundException('No such request.');
 
+    const view = await this.view(p, row);
     return {
-      ...(await this.view(p, row)),
-      approvals: await this.trail(id),
+      ...view,
+      /* The same answer the request itself gave: if the amount was taken
+         out of `view`, it does not come back in the history underneath. */
+      approvals: await this.trail(id, !view.hidden?.includes('requestedAmount')),
       notes: await this.notes(p, id),
     };
   }
 
-  private async trail(id: string) {
+  /**
+   * Who decided what, and when.
+   *
+   * `showAmounts` is the request's own lens, passed in. The trail records
+   * what the figure was at each decision — which is the right thing to keep
+   * and the wrong thing to show to somebody the figure is hidden from. It
+   * was the third place the price of a purchases request stayed readable
+   * after the Amount row had been taken off the request and the total off
+   * the order: "Purchases · Approved · at EGP 4,500", on the same page.
+   */
+  private async trail(id: string, showAmounts: boolean) {
     const rows = await query<any>(
       `SELECT a.step, a.decision, a.reason, a.created_at, a.amount_at_decision,
               u.full_name AS decided_by_name
@@ -1031,7 +1043,8 @@ export class FinanceRequestsService {
     return rows.map((a) => ({
       step: a.step, decision: a.decision, reason: a.reason,
       decidedBy: a.decided_by_name,
-      amountAtDecision: a.amount_at_decision === null ? null : Number(a.amount_at_decision),
+      amountAtDecision: !showAmounts || a.amount_at_decision === null
+        ? null : Number(a.amount_at_decision),
       at: new Date(a.created_at).toISOString(),
     }));
   }
