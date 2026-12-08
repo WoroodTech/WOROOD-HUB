@@ -42,6 +42,12 @@ const money = (n: number) =>
 const tone = (r: FinanceRequest) =>
   r.label === 'Rejected' ? 'danger'
   : r.label === 'Complete' ? 'good'
+  /* On Hold takes the danger colour, and deliberately.
+     It is the one state where nothing will happen until a person acts, and
+     giving it the same warn as Open — which merely means "somebody has it" —
+     made a stopped request indistinguishable from a moving one in a list of
+     forty. It is not a rejection, and the word next to it says so. */
+  : r.label === 'On Hold' ? 'danger'
   : r.label === 'Open' ? 'warn' : 'info';
 
 function StateTag({ r }: { r: FinanceRequest }) {
@@ -158,6 +164,9 @@ export function FinanceAll() {
                   onChange={(e) => setState(e.target.value)}>
             <option value="">Any state</option>
             <option value="open">Still open</option>
+            {/* Held rows are inside "Still open" as well — this is the
+                narrower question, and the one worth asking on a Friday. */}
+            <option value="held">On hold</option>
             <option value="approved">Approved</option>
             <option value="rejected">Rejected</option>
           </select>
@@ -922,6 +931,28 @@ export function FinanceRequestPage() {
     onSuccess: () => { setReason(''); refresh(); },
   });
 
+  /*
+   * Hold and lift, sharing the Reason box with Reject.
+   *
+   * One box for all three, because all three are the same sentence: why this
+   * is not being approved right now. A second textarea labelled "reason for
+   * hold" beside the first would be two places to type the same thing and one
+   * of them always empty.
+   */
+  const hold = useMutation({
+    mutationFn: () => api(`/finance/requests/${id}/hold`, {
+      method: 'POST', body: { reason: reason.trim() },
+    }),
+    onSuccess: () => { setReason(''); refresh(); },
+  });
+
+  const release = useMutation({
+    mutationFn: () => api(`/finance/requests/${id}/release`, {
+      method: 'POST', body: { reason: reason.trim() || undefined },
+    }),
+    onSuccess: () => { setReason(''); refresh(); },
+  });
+
   /* Two different things that both change a request, kept apart because they
      are: one is the author correcting something nobody has agreed to yet, the
      other is asking several people to agree to something different. */
@@ -1043,6 +1074,24 @@ export function FinanceRequestPage() {
           {r.waitingOn ? <><dt>Waiting on</dt><dd>{titleOf(r.waitingOn)}</dd></> : null}
           {r.rejectionReason
             ? <><dt>Rejected because</dt><dd>{r.rejectionReason}</dd></> : null}
+          {/* Who stopped it and why, beside the step it is stopped at. The
+              reason is the whole point of a hold: without it the requester
+              can see something has deliberately halted their request and has
+              nothing to act on. */}
+          {r.held ? (
+            <>
+              <dt>On hold because</dt>
+              <dd>
+                {r.holdReason}
+                {r.heldBy || r.heldAt ? (
+                  <span className="muted">
+                    {' — '}{r.heldBy ?? 'someone'}
+                    {r.heldAt ? ` · ${formatDate(r.heldAt)}` : ''}
+                  </span>
+                ) : null}
+              </dd>
+            </>
+          ) : null}
         </dl>
       </Card>
 
@@ -1077,11 +1126,15 @@ export function FinanceRequestPage() {
           ) : null}
 
           <label className="field">
-            <span className="field__label">Reason <span className="field__opt">required to reject</span></span>
+            <span className="field__label">
+              Reason <span className="field__opt">required to reject or hold</span>
+            </span>
             <textarea className="input" rows={2} value={reason} maxLength={1000}
                       onChange={(e) => setReason(e.target.value)} />
           </label>
           {decide.isError ? <ErrorState error={decide.error} compact /> : null}
+          {hold.isError ? <ErrorState error={hold.error} compact /> : null}
+          {release.isError ? <ErrorState error={release.error} compact /> : null}
           {/* Reject sits left of Approve and carries the danger colour, so the
               destructive one is never the button under the thumb. The spacing
               comes from decideblock below: buttons pressed against the text
@@ -1092,6 +1145,46 @@ export function FinanceRequestPage() {
                     onClick={() => decide.mutate('REJECTED')}>
               Reject
             </button>
+            {/*
+              * Hold between Reject and Approve, and quiet.
+              *
+              * It is the middle answer — neither no nor yes — and it reads as
+              * the middle one standing there. Ghosted rather than coloured
+              * because it is reversible and the two beside it are not, and a
+              * third loud button would make the row a guess.
+              *
+              * It needs a reason for the same reason Reject does: the
+              * requester sees this, and "On Hold" with nothing after it is
+              * the thing that generates the phone call.
+              */}
+            {r.canHold ? (
+              <button type="button" className="btn btn--ghost"
+                      disabled={!reason.trim() || hold.isPending}
+                      title={reason.trim()
+                        ? 'Stop it here without deciding. It keeps its step '
+                          + 'and can be approved afterwards.'
+                        : 'Say why first — the requester sees it.'}
+                      onClick={() => hold.mutate()}>
+                {hold.isPending ? 'Holding…' : 'Hold'}
+              </button>
+            ) : null}
+            {/*
+              * Lifting it is its own button, not a toggle on Hold.
+              *
+              * Whatever was being waited for may have arrived without
+              * settling the answer — a quote that came back at twice the
+              * figure still has to be decided on its merits. This puts the
+              * request back in the queue undecided. Approving straight from
+              * held also works and lifts the hold with it.
+              */}
+            {r.canRelease ? (
+              <button type="button" className="btn btn--ghost"
+                      disabled={release.isPending}
+                      title="Put it back in the queue, still undecided."
+                      onClick={() => release.mutate()}>
+                {release.isPending ? 'Lifting…' : 'Lift hold'}
+              </button>
+            ) : null}
             <button type="button" className="btn btn--primary"
                     disabled={decide.isPending || !!poProblem}
                     title={poProblem ?? undefined}
@@ -1114,8 +1207,16 @@ export function FinanceRequestPage() {
               <li key={i} className={`trail__item trail__item--${a.decision.toLowerCase()}`}>
                 <div className="trail__head">
                   <strong>{titleOf(a.step)}</strong>
-                  <span className={`idtag idtag--${a.decision === 'APPROVED' ? 'good' : 'danger'}`}>
-                    {a.decision === 'APPROVED' ? 'Approved' : 'Rejected'}
+                  {/* Four outcomes now, not two. A bare ternary on APPROVED
+                      labelled every hold "Rejected", which is the one thing a
+                      hold is specifically not. */}
+                  <span className={`idtag idtag--${
+                    a.decision === 'APPROVED' ? 'good'
+                    : a.decision === 'REJECTED' ? 'danger'
+                    : a.decision === 'HELD' ? 'warn' : 'info'}`}>
+                    {a.decision === 'APPROVED' ? 'Approved'
+                     : a.decision === 'REJECTED' ? 'Rejected'
+                     : a.decision === 'HELD' ? 'Put on hold' : 'Hold lifted'}
                   </span>
                   <span className="muted">{a.decidedBy} · {formatDate(a.at)}</span>
                 </div>
@@ -2099,7 +2200,18 @@ function PurchaseOrderFields({
   const suggested = useQuery({
     queryKey: ['finance', 'po-ref'],
     queryFn: () => api<{ reference: string }>(
-      '/finance/vendors/next-po-number/next-reference'),
+      '/finance/purchase-orders/next-number'),
+    /*
+     * A number that cannot be fetched must not block the order.
+     *
+     * This is a convenience — Zoho assigns the real number when it creates
+     * the order, and `draft()` deliberately sends none. When the Zoho
+     * connection is down the suggestion fails, and retrying it three times
+     * per render only multiplies calls against an account that is already
+     * refusing them. Shown as unavailable; the fields below still work.
+     */
+    retry: false,
+    staleTime: 120_000,
   });
 
   const total = lines.reduce(
@@ -2201,21 +2313,13 @@ function PurchaseOrderFields({
  * the decision, this is its result.
  */
 function PurchaseOrderCard({ requestId }: { requestId: string }) {
-  const qc = useQueryClient();
-  const { can: may } = useAuth();
-
+  /* No mutation and no permission check left in here: the card reads the
+     order and says where it is. Both went with the "Mark as received"
+     button below. */
   const po = useQuery({
     queryKey: qk.financePurchaseOrder(requestId),
     queryFn: () => api<PurchaseOrder | null>(
       `/finance/requests/${requestId}/purchase-order`),
-  });
-
-  const markReceived = useMutation({
-    mutationFn: () => api(
-      `/finance/requests/${requestId}/purchase-order/received`, { method: 'POST' }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: qk.financePurchaseOrder(requestId) });
-    },
   });
 
   /* A failure is said rather than swallowed: returning nothing made a broken
@@ -2257,33 +2361,30 @@ function PurchaseOrderCard({ requestId }: { requestId: string }) {
         </ul>
       ) : null}
 
-      {order.issuedAt ? (
-        <p className="field__hint">
-          Issued in Zoho. Billing and payment are done there.
-        </p>
-      ) : (
-        <>
-          <p className="field__hint">
-            A draft in Zoho. Mark it received once the goods are on their
-            way — that makes it Issued. Nothing else changes: no bill is
-            raised and the order is not closed.
-          </p>
-          {may('finance.purchases.decide') ? (
-            <>
-              {markReceived.isError ? (
-                <ErrorState error={markReceived.error} compact />
-              ) : null}
-              <div className="formrow--actions">
-                <button type="button" className="btn btn--primary btn--sm"
-                        disabled={markReceived.isPending}
-                        onClick={() => markReceived.mutate()}>
-                  {markReceived.isPending ? 'Marking…' : 'Mark as received'}
-                </button>
-              </div>
-            </>
-          ) : null}
-        </>
-      )}
+      {/*
+        * No "Mark as received" here any more.
+        *
+        * Issuing a draft order — Zoho's Draft → Open — is a decision taken in
+        * Zoho, alongside the billing and the payment that follow it, and
+        * having a second button for it in the portal split the same act
+        * across two systems. Somebody issuing the order in Zoho left the
+        * portal still showing Draft; somebody pressing the button here moved
+        * an order the Zoho approver had not looked at yet.
+        *
+        * The portal's job ends at raising the draft. What happens to it
+        * afterwards is read back, not driven from here, so this card now
+        * reports the state rather than offering to change it.
+        *
+        * The route behind the old button still exists
+        * (POST requests/:id/purchase-order/received) so anything already
+        * scripted against it keeps working; nothing in the portal calls it.
+        */}
+      <p className="field__hint">
+        {order.issuedAt
+          ? 'Issued in Zoho. Billing and payment are done there.'
+          : 'A draft in Zoho. Issuing it, billing it and paying it are all '
+            + 'done in Zoho; this card follows along.'}
+      </p>
     </Card>
   );
 }

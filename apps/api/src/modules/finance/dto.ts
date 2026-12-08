@@ -113,6 +113,19 @@ export class DecideRequest {
   @IsOptional() @IsString() @MaxLength(1000) reason?: string;
 }
 
+/**
+ * Putting a request on hold, and lifting it again.
+ *
+ * The reason is mandatory on a hold and checked in the service rather than
+ * here, so the message can say what it is for — "the requester sees this" —
+ * instead of the generic "reason should not be empty" a decorator produces.
+ * Lifting a hold takes the same body with the reason optional, which is why
+ * it is one class.
+ */
+export class HoldRequest {
+  @IsOptional() @IsString() @MaxLength(1000) reason?: string;
+}
+
 export class RequestFileUpload {
   @IsString() @MaxLength(200) name!: string;
   /* A claim, checked against the file's own first bytes after it arrives. */
@@ -135,7 +148,7 @@ export class ListRequests {
   @Transform(({ value }) => value === true || value === 'true' || value === '1')
   mine?: boolean;
   @IsOptional() @IsUUID('4') departmentId?: string;
-  @IsOptional() @IsIn(['open', 'approved', 'rejected']) state?: string;
+  @IsOptional() @IsIn(['open', 'approved', 'rejected', 'held']) state?: string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) limit?: number;
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) offset?: number;
 }

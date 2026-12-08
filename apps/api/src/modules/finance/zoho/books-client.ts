@@ -17,6 +17,17 @@ import { config } from '../../../common/config';
 export type ZohoMode = 'off' | 'dry' | 'live';
 
 export class ZohoError extends Error {
+  /**
+   * Names the system that refused, which is what tells `AllExceptionsFilter`
+   * this message was written to be read rather than hidden.
+   *
+   * Without it the filter has no way to tell Zoho's own words -- "you are not
+   * authorised to access this organisation", say -- from a stack trace, so it
+   * treats both the same way and the portal shows "Something went wrong" for
+   * every Zoho failure there is. See `UpstreamFailure` in common/errors.ts.
+   */
+  readonly upstream = 'Zoho Books';
+
   constructor(
     readonly status: number,
     message: string,
@@ -26,7 +37,11 @@ export class ZohoError extends Error {
     readonly retryable = false,
   ) {
     super(message);
+    this.name = 'ZohoError';
   }
+
+  /** The name `UpstreamFailure` reads; `zohoCode` stays for existing callers. */
+  get upstreamCode(): number | undefined { return this.zohoCode; }
 }
 
 /**
@@ -75,18 +90,46 @@ export class ZohoTokenManager {
         client_secret: config.zoho.clientSecret,
       });
 
-      const res = await fetch(`https://accounts.zoho.${dc}/oauth/v2/token`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body,
-      });
+      let res: Response;
+      try {
+        res = await fetch(`https://accounts.zoho.${dc}/oauth/v2/token`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body,
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch (e: any) {
+        /*
+         * A plain Error here escapes as a bare 500 saying "Something went
+         * wrong", because only an UpstreamFailure carries its message out to
+         * the browser. Being unable to reach Zoho's token endpoint at all --
+         * no egress, DNS, the wrong data centre in ZOHO_DC -- is a different
+         * diagnosis from Zoho refusing the credentials, and it is worth
+         * saying which of the two happened.
+         */
+        throw new ZohoError(0,
+          `could not reach accounts.zoho.${dc} to refresh the token `
+          + `(${e?.message ?? e}). Check ZOHO_DC and this server's outbound `
+          + 'access.', undefined, true);
+      }
+
       const json: any = await res.json().catch(() => ({}));
 
       if (!res.ok || !json.access_token) {
-        /* Deliberately vague: the response can echo parts of the request, and
-           this message ends up in logs. */
+        /*
+         * Zoho's own `error` is the useful half and is safe to pass on:
+         * `invalid_client` means the client id or secret is wrong,
+         * `invalid_code` that the refresh token does not belong to them. The
+         * request body is never echoed -- that is what held the secret.
+         *
+         * Not retryable below 500: wrong credentials stay wrong, and marking
+         * them retryable had the queue grinding through the same refusal
+         * every few minutes.
+         */
         throw new ZohoError(res.status,
-          `Zoho refused to refresh the token (${json.error ?? res.status})`,
+          `refused to refresh the token (${json.error ?? res.status}). `
+          + 'Check ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET and ZOHO_REFRESH_TOKEN '
+          + 'all belong to the same Zoho account.',
           undefined, res.status >= 500);
       }
 
@@ -108,6 +151,19 @@ export class ZohoTokenManager {
  */
 export class ZohoDryModeError extends Error {
   readonly dryMode = true;
+
+  /* Same marking as ZohoError, for the same reason: "the connection is in dry
+     mode so nothing was sent" is the single most useful sentence the portal
+     can show when a purchase order silently fails to appear in Zoho, and it
+     is precisely the sentence a bare 500 destroys. */
+  readonly upstream = 'Zoho Books';
+  readonly status = 503;
+  readonly retryable = true;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ZohoDryModeError';
+  }
 }
 
 /* `@Injectable()` matters here: without it Nest cannot read the constructor's
@@ -147,10 +203,28 @@ export class ZohoBooksClient {
     opts: { body?: unknown; query?: Record<string, string> } = {},
   ): Promise<any> {
     if (this.mode === 'off') {
-      throw new ZohoError(503, 'The Zoho connection is switched off on this server.');
+      throw new ZohoError(503,
+        'the connection is switched off on this server (ZOHO_MODE is '
+        + `"${config.zoho.mode}"; it must be "live" to send anything).`);
     }
     if (!this.configured) {
-      throw new ZohoError(503, 'Zoho Books is not configured on this server.');
+      /*
+       * Names the ones that are missing.
+       *
+       * "Not configured" sent whoever read it to check all four, and the one
+       * people forget is ZOHO_ORG: changing the Zoho account means a new
+       * organisation id as well as a new client id and secret, and nothing
+       * about the old value looks wrong when you read it.
+       */
+      const missing = [
+        ['ZOHO_CLIENT_ID', config.zoho.clientId],
+        ['ZOHO_CLIENT_SECRET', config.zoho.clientSecret],
+        ['ZOHO_REFRESH_TOKEN', config.zoho.refreshToken],
+        ['ZOHO_ORG', config.zoho.organizationId],
+      ].filter(([, v]) => !v).map(([k]) => k);
+      throw new ZohoError(503,
+        `not configured on this server — ${missing.join(', ')} `
+        + `${missing.length === 1 ? 'is' : 'are'} empty.`);
     }
 
     const query = new URLSearchParams({
@@ -186,16 +260,35 @@ export class ZohoBooksClient {
        * connection on is all it takes.
        */
       throw new ZohoDryModeError(
-        `Zoho is in dry mode, so this ${method} was not sent. `
-        + 'The event stays queued and will be sent when ZOHO_MODE=live.');
+        `the connection is in dry mode, so this ${method} was not sent. `
+        + 'Nothing was created in Zoho. Set ZOHO_MODE=live and try again; '
+        + 'queued events are sent on their own once it is.');
     }
+
+    /*
+     * The token first, outside the try below.
+     *
+     * It used to be fetched inside it — `${await this.tokens.getToken()}`
+     * sitting in the headers — so a refusal from Zoho's token endpoint was
+     * caught by that catch and rewritten as "Zoho did not answer", retryable.
+     * Both halves of that are wrong: Zoho answered, promptly, to say the
+     * credentials were not good, and retrying wrong credentials for ever
+     * never produces a different answer.
+     *
+     * It matters most at exactly the moment it is least welcome. After the
+     * Zoho account is changed, every call in the module fails here, and this
+     * is the line that decides whether the portal says "invalid_client" —
+     * which names the problem — or "Zoho did not answer", which sends
+     * somebody to check the network.
+     */
+    const token = await this.tokens.getToken();
 
     let res: Response;
     try {
       res = await fetch(url, {
         method,
         headers: {
-          Authorization: `Zoho-oauthtoken ${await this.tokens.getToken()}`,
+          Authorization: `Zoho-oauthtoken ${token}`,
           'Content-Type': 'application/json',
         },
         body: opts.body === undefined ? undefined : JSON.stringify(opts.body),

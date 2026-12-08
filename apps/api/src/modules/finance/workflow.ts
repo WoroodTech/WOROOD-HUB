@@ -23,22 +23,34 @@ export type ApprovalState =
 
 export type PaymentState = 'UNPAID' | 'PARTIAL' | 'PAID';
 
-/** What the two states mean together, in the words Finance uses. */
+/** What the states mean together, in the words Finance uses. */
 export type RequestLabel =
-  | 'Open' | 'In Progress' | 'Partial Pay' | 'Complete' | 'Rejected' | 'Draft';
+  | 'Open' | 'On Hold' | 'In Progress' | 'Partial Pay' | 'Complete'
+  | 'Rejected' | 'Draft';
 
 /**
  * The single label a person sees.
  *
- * Approval and payment are separate facts and are stored separately; this is
- * the one place they are combined. The legacy app kept one column and needed a
- * second for the stage anyway, which is how a request could read "Open" while
- * sitting rejected in a pending tab.
+ * Approval, payment and the hold are separate facts and are stored
+ * separately; this is the one place they are combined. The legacy app kept
+ * one column and needed a second for the stage anyway, which is how a request
+ * could read "Open" while sitting rejected in a pending tab.
+ *
+ * `held` comes last and is checked first, because a held request is still at
+ * its step and still has its payment state -- the hold is the thing a person
+ * scanning the list needs to see, and nothing else about the row has changed.
  */
-export function labelFor(approval: ApprovalState, payment: PaymentState): RequestLabel {
+export function labelFor(
+  approval: ApprovalState, payment: PaymentState, held = false,
+): RequestLabel {
   if (approval === 'REJECTED') return 'Rejected';
   if (approval === 'DRAFT') return 'Draft';
-  if (approval !== 'APPROVED') return 'Open';       // still going through the chain
+  if (approval !== 'APPROVED') {
+    /* Still going through the chain -- and stopped there, if held. The
+       database will not let a hold survive onto an APPROVED or REJECTED
+       request, so this is the only branch that can be on hold. */
+    return held ? 'On Hold' : 'Open';
+  }
   if (payment === 'PAID') return 'Complete';
   if (payment === 'PARTIAL') return 'Partial Pay';
   return 'In Progress';                              // approved, nothing paid yet
@@ -48,6 +60,7 @@ export function labelFor(approval: ApprovalState, payment: PaymentState): Reques
 export const LABEL_AR: Record<RequestLabel, string> = {
   'Draft': 'مسودة',
   'Open': 'قيد الموافقة',
+  'On Hold': 'معلّق',
   'In Progress': 'جاري التنفيذ',
   'Partial Pay': 'مدفوع جزئيًا',
   'Complete': 'مكتمل',
@@ -60,6 +73,8 @@ export interface RequestShape {
   route: 'finance' | 'purchases';
   approvalState: ApprovalState;
   paymentState: PaymentState;
+  /** Whether it is currently on hold. Orthogonal to the step it is at. */
+  held?: boolean;
 }
 
 /**
@@ -126,6 +141,12 @@ export function stepOf(state: ApprovalState): 'MANAGER' | 'PURCHASES' | 'FINANCE
  * decide a request that is still with its department manager: the legacy app
  * blocked that too, and it is the rule that stops an approval chain from being
  * quietly skipped by whoever happens to have the most permissions.
+ *
+ * A hold does not appear here on purpose. Whoever put the request on hold was
+ * waiting for something, and when it arrives the natural move is to approve --
+ * not to clear the hold and then approve, which is a second button for no
+ * reason and a state somebody will forget to leave. Deciding a held request
+ * lifts the hold as part of the decision; see `requests.service.ts`.
  */
 export function canDecide(p: Principal, r: RequestShape): boolean {
   const step = stepOf(r.approvalState);
@@ -159,6 +180,37 @@ export function canDecide(p: Principal, r: RequestShape): boolean {
    * standing in front of.
    */
   return true;
+}
+
+/**
+ * May this person put this request on hold?
+ *
+ * Exactly the people who could decide it, and for the same reason: a hold is
+ * the third thing the desk holding the step can do with it. Approve, reject,
+ * or say "not yet, and here is why". Anyone who cannot decide it has no
+ * business stopping it either, and anyone who can decide it can already stop
+ * it dead by rejecting -- a hold is the gentler version of a power they have.
+ *
+ * Not for a request already held: holding a held request would overwrite
+ * somebody's reason with another one and lose the first.
+ */
+export function canHold(p: Principal, r: RequestShape): boolean {
+  if (r.held) return false;
+  return canDecide(p, r);
+}
+
+/**
+ * May this person lift the hold?
+ *
+ * Whoever holds the step now, not only the person who placed it. A hold put
+ * on by a manager who then went on leave would otherwise outlast anybody's
+ * ability to clear it, and the request would sit there with no control
+ * anywhere to move it -- which is the failure this whole module keeps being
+ * rewritten to avoid.
+ */
+export function canRelease(p: Principal, r: RequestShape): boolean {
+  if (!r.held) return false;
+  return canDecide(p, r);
 }
 
 /**

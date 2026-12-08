@@ -30,7 +30,8 @@ import { PurchaseOrdersService, type PurchaseOrderLine } from './zoho/purchase-o
 import { SheetsQueueService } from './sheets/sheets-queue.service';
 import { config } from '../../common/config';
 import {
-  canDecide, canDelete, canEditDirectly, firstState, labelFor, LABEL_AR,
+  canDecide, canDelete, canEditDirectly, canHold, canRelease,
+  firstState, labelFor, LABEL_AR,
   makeReference, nextState, stepOf, type ApprovalState, type PaymentState,
 } from './workflow';
 import { FormError, fieldsFor, validateRequest } from './request-form';
@@ -417,6 +418,23 @@ export class FinanceRequestsService {
            rejected_by_id = CASE WHEN $2 = 'REJECTED' THEN $3 ELSE rejected_by_id END,
            rejected_at = CASE WHEN $2 = 'REJECTED' THEN now() ELSE rejected_at END,
            rejection_reason = CASE WHEN $2 = 'REJECTED' THEN $4 ELSE rejection_reason END,
+           /*
+            * Deciding lifts the hold.
+            *
+            * Required, not tidying. A hold may only sit on a request that is
+            * still going through the chain (fin_requests_hold_is_pending in
+            * 0080), so leaving these set while the state becomes APPROVED or
+            * REJECTED would make the row fail its own constraint and take
+            * the whole decision down with it.
+            *
+            * It is also the behaviour that makes sense on its own: whoever
+            * held this was waiting for something, and approving is what they
+            * do when it arrives. The trail keeps both lines — HELD, then
+            * APPROVED — so how long it was stopped for is still readable.
+            */
+           held_at          = NULL,
+           held_by_id       = NULL,
+           hold_reason      = NULL,
            type             = COALESCE($5, type),
            requested_amount = COALESCE($6, requested_amount),
            payment_method   = COALESCE($7, payment_method),
@@ -470,6 +488,158 @@ export class FinanceRequestsService {
     await this.tellTheRequester(result, decision, p);
     if (decision === 'APPROVED') await this.tellWhoeverIsNext(result);
 
+    return this.view(p, result);
+  }
+
+  /**
+   * Stop the clock without deciding.
+   *
+   * The third thing the desk holding a step can do. Approve sends it on,
+   * reject ends it, and this says "not yet" — the quote has not come back,
+   * the supplier has not answered, somebody wants to check a figure before
+   * committing to it.
+   *
+   * Before this existed those requests were either rejected (which ends them,
+   * and means re-raising the whole thing when the answer arrives) or left
+   * sitting in the queue looking exactly like one nobody had got to yet.
+   * Neither says what is actually true, and the second is why the queue could
+   * not be trusted as a list of work outstanding.
+   *
+   * The request does not move. It keeps its step, so when the hold is lifted
+   * it carries on from where it was rather than from somewhere a second state
+   * column had to remember for it.
+   */
+  async hold(p: Principal, id: string, reason: string) {
+    const text = (reason ?? '').trim();
+    /*
+     * A reason is required, not optional.
+     *
+     * A request that simply reads "On Hold" is worse than one that reads
+     * "Open": the requester can see something has deliberately stopped it and
+     * has nothing to act on, so they come and ask. The reason is the entire
+     * value of the feature — it is what lets them get on with unblocking it.
+     */
+    if (!text) {
+      throw new BadRequestException(
+        'Say why it is on hold. The requester sees this, and it is what tells '
+        + 'them what to chase.');
+    }
+    if (text.length > 1000) {
+      throw new BadRequestException('Keep the reason under 1000 characters.');
+    }
+
+    const result = await tx(async (c) => {
+      const { rows } = await c.query(
+        `SELECT * FROM fin_requests WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`,
+        [id]);
+      const row = rows[0];
+      if (!row) throw new NotFoundException('No such request.');
+
+      /*
+       * Re-checked under the lock, like every other decision here: two people
+       * pressing Hold together would otherwise both pass and the second would
+       * overwrite the first one's reason.
+       *
+       * Permission first, then the state. The other order told somebody with
+       * no business touching this request that it was "already on hold",
+       * which is both a misleading answer and a fact they had not earned.
+       */
+      if (!canDecide(p, this.shapeOf(row))) {
+        throw new ForbiddenException(
+          'Only the desk this request is waiting on can put it on hold.');
+      }
+      if (!canHold(p, this.shapeOf(row))) {
+        throw new BadRequestException('This is already on hold.');
+      }
+
+      const { rows: out } = await c.query(
+        `UPDATE fin_requests
+            SET held_at = now(), held_by_id = $2, hold_reason = $3
+          WHERE id = $1 RETURNING *`, [id, p.id, text]);
+
+      /* On the trail at the step it happened, so a request that was stopped
+         for three weeks does not read as one that took three weeks to
+         approve. */
+      await c.query(
+        `INSERT INTO fin_request_approvals
+           (request_id, step, decision, decided_by_id, reason, amount_at_decision)
+         VALUES ($1,$2,'HELD',$3,$4,$5)`,
+        [id, stepOf(row.approval_state), p.id, text, row.requested_amount]);
+
+      await c.query(
+        `INSERT INTO fin_request_notes (request_id, author_id, body) VALUES ($1,$2,$3)`,
+        [id, p.id, text]);
+
+      /* `RETURNING *` carries no joined name, and the holder is the person
+         making this call — so the answer says who held it rather than coming
+         back with a blank where the name goes until the page refetches. */
+      return { ...out[0], held_by_name: p.fullName };
+    });
+
+    await this.audit.write({
+      actorId: p.id, moduleKey: 'finance', action: 'request.held',
+      entityType: 'fin_request', entityId: id,
+      payload: { reference: result.reference, state: result.approval_state },
+    });
+
+    await this.tellTheRequesterItIsHeld(result, text, p);
+    return this.view(p, result);
+  }
+
+  /**
+   * Lift the hold and put it back in the queue, undecided.
+   *
+   * Separate from approving on purpose. Whatever was being waited for has
+   * arrived, but that does not say the answer is yes — the quote may have
+   * come back at twice the figure. This returns the request to the step it
+   * never left, for a decision to be taken on its merits.
+   *
+   * Approving a held request directly also works and lifts the hold as part
+   * of the decision; this is for when the answer is "carry on looking at it",
+   * not "yes".
+   */
+  async release(p: Principal, id: string, reason?: string) {
+    const text = (reason ?? '').trim().slice(0, 1000);
+
+    const result = await tx(async (c) => {
+      const { rows } = await c.query(
+        `SELECT * FROM fin_requests WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`,
+        [id]);
+      const row = rows[0];
+      if (!row) throw new NotFoundException('No such request.');
+
+      /* Permission first here too, for the same reason. */
+      if (!canDecide(p, this.shapeOf(row))) {
+        throw new ForbiddenException(
+          'Only the desk this request is waiting on can lift the hold.');
+      }
+      if (!canRelease(p, this.shapeOf(row))) {
+        throw new BadRequestException('This is not on hold.');
+      }
+
+      const { rows: out } = await c.query(
+        `UPDATE fin_requests
+            SET held_at = NULL, held_by_id = NULL, hold_reason = NULL
+          WHERE id = $1 RETURNING *`, [id]);
+
+      await c.query(
+        `INSERT INTO fin_request_approvals
+           (request_id, step, decision, decided_by_id, reason, amount_at_decision)
+         VALUES ($1,$2,'RELEASED',$3,$4,$5)`,
+        [id, stepOf(row.approval_state), p.id, text || null, row.requested_amount]);
+
+      return out[0];
+    });
+
+    await this.audit.write({
+      actorId: p.id, moduleKey: 'finance', action: 'request.released',
+      entityType: 'fin_request', entityId: id,
+      payload: { reference: result.reference, state: result.approval_state },
+    });
+
+    /* Back in somebody's queue, so whoever that is hears about it — the same
+       bell as an approval arriving at their step. */
+    await this.tellWhoeverIsNext(result);
     return this.view(p, result);
   }
 
@@ -577,6 +747,11 @@ export class FinanceRequestsService {
       ('MANAGER_PENDING','PURCHASES_PENDING','FINANCE_PENDING')`);
     if (opts.state === 'approved') where.push(`r.approval_state = 'APPROVED'`);
     if (opts.state === 'rejected') where.push(`r.approval_state = 'REJECTED'`);
+    /* Held requests are still open, so they are in 'open' too. This is the
+       narrower question — "what is stopped" — which is the one worth asking
+       at the end of a week, and the only way to ask it without reading every
+       open row. */
+    if (opts.state === 'held') where.push(`r.held_at IS NOT NULL`);
 
     const rows = await query<any>(
       `SELECT r.department_id,
@@ -666,6 +841,11 @@ export class FinanceRequestsService {
       ('MANAGER_PENDING','PURCHASES_PENDING','FINANCE_PENDING')`);
     if (opts.state === 'approved') where.push(`r.approval_state = 'APPROVED'`);
     if (opts.state === 'rejected') where.push(`r.approval_state = 'REJECTED'`);
+    /* Held requests are still open, so they are in 'open' too. This is the
+       narrower question — "what is stopped" — which is the one worth asking
+       at the end of a week, and the only way to ask it without reading every
+       open row. */
+    if (opts.state === 'held') where.push(`r.held_at IS NOT NULL`);
 
     const limit = Math.min(Math.max(opts.limit ?? 25, 1), 100);
     const offset = Math.max(opts.offset ?? 0, 0);
@@ -673,11 +853,13 @@ export class FinanceRequestsService {
 
     const rows = await query<any>(
       `SELECT r.*, u.full_name AS requester_name, d.name AS department_name,
-              d.name_ar AS department_name_ar, f.lite AS department_is_lite
+              d.name_ar AS department_name_ar, f.lite AS department_is_lite,
+              hu.full_name AS held_by_name
          FROM fin_requests r
          LEFT JOIN core_users u ON u.id = r.requester_id
          JOIN core_departments d ON d.id = r.department_id
          LEFT JOIN fin_departments f ON f.department_id = r.department_id
+         LEFT JOIN core_users hu ON hu.id = r.held_by_id
         WHERE ${where.join(' AND ')}
         ORDER BY r.created_at DESC
         LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
@@ -719,11 +901,13 @@ export class FinanceRequestsService {
 
     const rows = await query<any>(
       `SELECT r.*, u.full_name AS requester_name, d.name AS department_name,
-              d.name_ar AS department_name_ar, f.lite AS department_is_lite
+              d.name_ar AS department_name_ar, f.lite AS department_is_lite,
+              hu.full_name AS held_by_name
          FROM fin_requests r
          LEFT JOIN core_users u ON u.id = r.requester_id
          JOIN core_departments d ON d.id = r.department_id
          LEFT JOIN fin_departments f ON f.department_id = r.department_id
+         LEFT JOIN core_users hu ON hu.id = r.held_by_id
         WHERE r.deleted_at IS NULL
           AND (${clauses.join(' OR ')})
           /* Your own included, when the step is yours.
@@ -741,11 +925,13 @@ export class FinanceRequestsService {
   async get(p: Principal, id: string) {
     const row = await one<any>(
       `SELECT r.*, u.full_name AS requester_name, d.name AS department_name,
-              d.name_ar AS department_name_ar, f.lite AS department_is_lite
+              d.name_ar AS department_name_ar, f.lite AS department_is_lite,
+              hu.full_name AS held_by_name
          FROM fin_requests r
          LEFT JOIN core_users u ON u.id = r.requester_id
          JOIN core_departments d ON d.id = r.department_id
          LEFT JOIN fin_departments f ON f.department_id = r.department_id
+         LEFT JOIN core_users hu ON hu.id = r.held_by_id
         WHERE r.id = $1 AND r.deleted_at IS NULL`, [id]);
     if (!row) throw new NotFoundException('No such request.');
 
@@ -1026,6 +1212,7 @@ export class FinanceRequestsService {
       route: row.route as 'finance' | 'purchases',
       approvalState: row.approval_state as ApprovalState,
       paymentState: row.payment_state as PaymentState,
+      held: !!row.held_at,
     };
   }
 
@@ -1056,7 +1243,8 @@ export class FinanceRequestsService {
   }
 
   private async view(p: Principal, row: any) {
-    const label = labelFor(row.approval_state, row.payment_state);
+    const held = !!row.held_at;
+    const label = labelFor(row.approval_state, row.payment_state, held);
 
     /* Which fields leave this API at all. Applied once, here, so every screen
        and every message is bound by it -- the legacy app checks in each
@@ -1108,6 +1296,20 @@ export class FinanceRequestsService {
       canDecide: canDecide(p, this.shapeOf(row)),
       canEdit: canEditDirectly(p, this.shapeOf(row)),
       canDelete: canDelete(p, this.shapeOf(row)),
+      /*
+       * The hold, as four fields rather than one flag.
+       *
+       * Who and why are the whole point of it. A request that simply reads
+       * "On Hold" with no reason is the thing people chase round the office
+       * asking about, and the reason is already stored — not sending it
+       * would be withholding the only part that saves anybody a phone call.
+       */
+      held,
+      heldAt: row.held_at ? new Date(row.held_at).toISOString() : null,
+      heldBy: row.held_by_name ?? null,
+      holdReason: row.hold_reason ?? null,
+      canHold: canHold(p, this.shapeOf(row)),
+      canRelease: canRelease(p, this.shapeOf(row)),
       /* Purchases has to supply the pricing when it approves, so the screen
          needs to know to ask for it. */
       needsPricing: row.approval_state === 'PURCHASES_PENDING' && !row.priced_at,
@@ -1241,6 +1443,34 @@ export class FinanceRequestsService {
       }
     } catch (e: any) {
       this.log.warn(`could not notify requester of ${row.reference}: ${e?.message ?? e}`);
+    }
+  }
+
+  /**
+   * Tell the requester their request has been stopped, and why.
+   *
+   * The bell, not an email, on the same reasoning as the rest: a hold is not
+   * the end of the request and does not demand an answer today. But it does
+   * get the reason in full, because the reason is usually a thing only the
+   * requester can clear -- a missing quote, an unanswered supplier -- and
+   * leaving them to discover a stalled request by checking is how a week goes
+   * by on something that needed a phone call.
+   *
+   * WARNING rather than INFO: nothing is wrong, but it is stopped, and that
+   * is worth the stronger of the two the bell has.
+   */
+  private async tellTheRequesterItIsHeld(row: any, reason: string, actor: Principal) {
+    try {
+      if (!row.requester_id) return;    // a migrated request whose author has left
+      await this.notifications.notify(
+        row.requester_id, 'finance',
+        `${row.reference} is on hold`,
+        `${reason} — ${actor.fullName}`.slice(0, 500),
+        'WARNING',
+        `/finance/requests/${row.id}`);
+    } catch (e: any) {
+      this.log.warn(`could not notify requester of hold on ${row.reference}: `
+        + `${e?.message ?? e}`);
     }
   }
 }
