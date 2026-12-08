@@ -62,6 +62,19 @@ async function wipe() {
   await query(`DELETE FROM cat_item_skus`);
   await query(`DELETE FROM cat_items`);
   await query(`DELETE FROM cat_sku_counters`);
+  /*
+   * The migrations seed 131 name decisions and a kind rule, each pointing
+   * at a category by its three-digit code. This suite replaces the whole
+   * catalogue with one it builds itself, so those references have to go
+   * first or the delete below is refused by the foreign key.
+   *
+   * Cleared rather than worked around. They are seeded reference data in a
+   * scratch database, and the alternative — leaving the seeded categories
+   * in place — would mean this suite's figures depended on what the seed
+   * happened to contain.
+   */
+  await query(`DELETE FROM wh_ledger_name_decisions`);
+  await query(`DELETE FROM wh_ledger_kind_rules`);
   await query(`DELETE FROM cat_categories`);
   await query(`DELETE FROM cat_materials`);
 }

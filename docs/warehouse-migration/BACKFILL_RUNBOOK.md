@@ -595,6 +595,16 @@ sheet is between the first two:
 | `NOTED_ON_RECORD` | the row **did** import; the entry is a note about it, not a failure to import it | yes |
 | `DEFER` | understood, not yet decidable | **no** |
 
+`IMPORT_AS` is the only one that writes a movement, and so far the only
+correction anything acts on is a missing warehouse: `backfill-ledger.ts`
+reads `payload.warehouse` and `payload.location` for a row the sheet left
+blank, reports every one it applied, and writes nothing back to the
+spreadsheet. A row-scoped decision must carry an `expect` block, which
+`quarantine-decisions.ts` copies into the payload; the importer re-checks it
+against the staged row on **every** run and refuses the correction, exiting
+non-zero, if the row is no longer the one the decision was made about. A row
+number is a position in a live sheet, not an identity.
+
 Keep artefacts and structural rows apart. On the real Sheet the structural
 rows are a recurring feature of how transfers are written, not a handful of
 anomalies, and an operator reviewing a production import needs to read

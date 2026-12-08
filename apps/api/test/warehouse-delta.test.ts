@@ -191,9 +191,41 @@ async function ledgerGuards() {
        JOIN pg_class c ON c.oid = i.indexrelid
       WHERE c.relname = $1`, [name]))?.d ?? '';
 
-  check('the import key is UNIQUE, so correcting a source_row onto a row',
-    /UNIQUE/i.test(await idx('wh_movements_source_idx')),
-    'another movement already holds is refused, not silently applied');
+  /*
+   * Identity is the row's content, not its position -- migration 0083.
+   *
+   * Until then this asserted that (spreadsheet, tab, source_row) was UNIQUE.
+   * It was, and that was the problem: the warehouse back-fills rows into the
+   * middle of the ledger, so a row number means a different movement after
+   * every insert above it. Measured over the 5,009 rows dated 1-8 December,
+   * 995 sat at a number the earlier extract also had but with different
+   * content, and 902 of those already had a movement posted against them.
+   * The index that was supposed to prevent duplicates would have silently
+   * dropped 902 genuine movements instead.
+   */
+  check('the import key is UNIQUE on the row CONTENT, so the same ledger row',
+    /UNIQUE/i.test(await idx('wh_movements_content_idx')),
+    'cannot post twice however far the sheet has moved it');
+
+  check('and the row NUMBER is deliberately not unique, because a number',
+    (await idx('wh_movements_source_row_idx')) !== ''
+      && !/UNIQUE/i.test(await idx('wh_movements_source_row_idx')),
+    'identifies a line in the workbook today, not a movement');
+
+  /*
+   * The two indexes have to cover between them everything the old one did.
+   *
+   * Dropping a unique index over every tab and replacing it with one that
+   * only reaches rows carrying a fingerprint would leave every other tab
+   * with no duplicate protection in the database at all — and a second
+   * import of such a tab would simply double its movements, quietly. So the
+   * old rule is kept for exactly the rows the new one does not reach, and
+   * the predicates are each other's negation.
+   */
+  const rowUnique = await idx('wh_movements_source_row_unique_idx');
+  check('a tab with no fingerprint still cannot import the same row twice,',
+    /UNIQUE/i.test(rowUnique) && /source_content_key IS NULL/i.test(rowUnique),
+    `so nothing lost the protection the old index gave it — got "${rowUnique}"`);
 
   check('a movement can be reversed at most once,',
     /UNIQUE/i.test(await idx('wh_movements_one_reversal_idx')),

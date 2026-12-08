@@ -751,10 +751,14 @@ async function main() {
   check('no blanket NO_WAREHOUSE rule exists',
     !nowh.some((d: any) => d.sourceRow === undefined || d.sourceRow === null),
     JSON.stringify(nowh.filter((d: any) => !d.sourceRow).map((d: any) => d.reason)));
-  eq('53 rows are excluded by name: 44 with no quantity and 9 carrying one',
-    nowh.length, 53);
-  eq('every one of them is an EXCLUDE',
-    [...new Set(nowh.map((d: any) => d.disposition))], ['EXCLUDE']);
+  const excluded = nowh.filter((d: any) => d.disposition === 'EXCLUDE');
+  const supplied = nowh.filter((d: any) => d.disposition === 'IMPORT_AS');
+  eq('55 rows are decided by name', nowh.length, 55);
+  eq('53 excluded, 2 given a warehouse',
+    [excluded.length, supplied.length], [53, 2]);
+  eq('and nothing else is used on this reason',
+    [...new Set(nowh.map((d: any) => d.disposition))].sort(),
+    ['EXCLUDE', 'IMPORT_AS']);
   eq('and no row is decided twice',
     nowh.length, new Set(nowh.map((d: any) => d.sourceRow)).size);
 
@@ -765,26 +769,51 @@ async function main() {
   check('every one pins the warehouse column empty',
     nowh.every((d: any) => d.expect['10'] === ''));
 
-  const zeroQty = nowh.filter((d: any) => d.expect['8'] === '' && d.expect['9'] === '');
+  const zeroQty = excluded.filter(
+    (d: any) => d.expect['8'] === '' && d.expect['9'] === '');
   eq('44 of them assert both quantity columns are empty', zeroQty.length, 44);
   /* The nine that carry a quantity are listed one by one, because approving
      them was a separate decision and the file should not be able to grow a
      tenth without this failing. */
   eq('and the other 9 are the quantity-bearing rows, each pinned to its own cells',
-    nowh.filter((d: any) => !(d.expect['8'] === '' && d.expect['9'] === ''))
+    excluded.filter((d: any) => !(d.expect['8'] === '' && d.expect['9'] === ''))
       .map((d: any) => [d.sourceRow, d.expect['8'], d.expect['9']])
       .sort((a: any, b: any) => a[0] - b[0]),
     QUANTITY_BEARING);
   eq('the two transfer legs still carry their 147 units',
-    nowh.filter((d: any) => d.expect['8'] === '147' || d.expect['9'] === '147')
+    excluded.filter((d: any) => d.expect['8'] === '147' || d.expect['9'] === '147')
       .map((d: any) => d.sourceRow).sort((a: number, b: number) => a - b),
     [50972, 50973]);
+
+  /*
+   * The two rows given a warehouse rather than excluded.
+   *
+   * Approved 9 December 2026 as an operational assumption: WH-02 / Local,
+   * read off the Defect in legs that match their quantities, not off a cell
+   * in the sheet. Listed here by row, quantity and destination for the same
+   * reason the nine above are — the file must not be able to grow a third
+   * without this saying so.
+   */
+  eq('both of them are pinned to their own cells and their own destination',
+    supplied
+      .map((d: any) => [d.sourceRow, d.expect['1'], d.expect['9'],
+        d.payload?.warehouse, d.payload?.location])
+      .sort((a: any, b: any) => a[0] - b[0]),
+    [[57003, 'Azalea  Printed Cotton', '7', 'WH-02', 'Local'],
+      [57061, 'Navy Plain Bamboo', '1', 'WH-02', 'Local']]);
+  check('each one asserts the cell it supplies is empty in the source',
+    supplied.every((d: any) => d.expect['10'] === '' && d.expect['11'] === ''),
+    JSON.stringify(supplied.map((d: any) => [d.expect['10'], d.expect['11']])));
+  check('and each says it is an assumption, not a value read from the sheet',
+    supplied.every((d: any) => /operational assumption/.test(d.rationale)
+      && /STAYS blank/.test(d.rationale)),
+    JSON.stringify(supplied.map((d: any) => d.sourceRow)));
 
   const decided = new Set(nowh.map((d: any) => d.sourceRow));
   eq('each of the 7 later-approved rows has a decision of its own',
     [3256, 3258, 6377, 21866, 21867, 21868, 21869].filter((r) => !decided.has(r)),
     []);
-  check('and every one of the 53 says why, in its own words',
+  check('and every one of the 55 says why, in its own words',
     nowh.every((d: any) => String(d.rationale ?? '').trim().length > 40),
     JSON.stringify(nowh.find(
       (d: any) => String(d.rationale ?? '').trim().length <= 40)?.sourceRow ?? ''));

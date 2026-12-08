@@ -65,8 +65,30 @@ async function wipe() {
   await query(`DELETE FROM wh_operations`);
   await query(`DELETE FROM wh_roll_catalogue`);
   await query(`DELETE FROM cat_items WHERE name IN ($1,$2)`, [SCARF, CAP]);
+  /*
+   * The seeded name decisions and kind rules point at a category by its
+   * three-digit code, so the ones naming this suite's category have to go
+   * before it does — otherwise the delete below is refused by a foreign
+   * key and the whole suite dies in its fixture.
+   *
+   * Scoped to the category this suite owns rather than clearing the lot:
+   * the rest of the seed is nothing to do with this file, and a fixture
+   * that empties a table it does not use is a fixture that will one day
+   * break a test it has never heard of.
+   */
+  const scoped = `(SELECT sku_code FROM cat_categories WHERE name = 'Plain Bamboo')`;
+  await query(`DELETE FROM wh_ledger_name_decisions
+                WHERE create_sku_code IN ${scoped}`);
+  await query(`DELETE FROM wh_ledger_kind_rules WHERE sku_code IN ${scoped}`);
+  await query(`DELETE FROM cat_sku_counters WHERE sku_code IN ${scoped}`);
   await query(`DELETE FROM cat_categories WHERE name = 'Plain Bamboo'`);
-  await query(`DELETE FROM cat_materials WHERE name = 'Bamboo'`);
+  /* Only if nothing else is still filed under it. The seed has several
+     Bamboo categories of its own, and this suite owns exactly one of
+     them — removing the material from under the others would break a
+     suite this one has nothing to do with. */
+  await query(`DELETE FROM cat_materials WHERE name = 'Bamboo'
+                AND NOT EXISTS (SELECT 1 FROM cat_categories c
+                                 WHERE c.material_id = cat_materials.id)`);
   await query(`DELETE FROM wh_costs`);
   await query(
     `UPDATE wh_settings SET value = CASE key
@@ -77,10 +99,28 @@ async function wipe() {
 
 async function seed() {
   await wipe();
-  await query(`INSERT INTO cat_materials (code, name) VALUES (2,'Bamboo')`);
+  /*
+   * Built on top of the seeded catalogue rather than in place of it.
+   *
+   * Bamboo is seeded as material 2 and this used to insert it again, which
+   * worked only while the seed did not have it. The category used to claim
+   * sku_code 210, which the seed now gives to `Scarf` — and a unique index
+   * does not care that both rows mean much the same thing.
+   *
+   * So: take the material if it is there, and take the first unused code in
+   * a band the product's own catalogue does not use. A fixture that insists
+   * on a particular code is a fixture that breaks every time somebody adds
+   * a category, which is what happened here.
+   */
+  await query(`INSERT INTO cat_materials (code, name) VALUES (2,'Bamboo')
+               ON CONFLICT (code) DO NOTHING`);
   await query(
     `INSERT INTO cat_categories (material_id, name, sku_code)
-     SELECT id,'Plain Bamboo','210' FROM cat_materials WHERE name='Bamboo'`);
+     SELECT m.id, 'Plain Bamboo',
+            (SELECT to_char(g, 'FM000') FROM generate_series(900, 999) g
+              WHERE to_char(g, 'FM000')
+                    NOT IN (SELECT sku_code FROM cat_categories) LIMIT 1)
+       FROM cat_materials m WHERE m.name = 'Bamboo'`);
   for (const [n, sku] of [[SCARF, 'WGS-210001'], [CAP, 'WGS-210002']]) {
     await query(
       `INSERT INTO cat_items (name, material_id, category_id, sku)

@@ -347,13 +347,31 @@ async function main() {
     [opts.source, sheet.spreadsheetId]))!.id as string;
   console.log(`  run          ${runId}\n`);
 
+  /*
+   * `--tabs` is matched loosely, and it has to be.
+   *
+   * The names are the workbook's, and the workbook's are not tidy: the
+   * opening-stock tab is ` Warehouses Summury`, with a LEADING SPACE. The
+   * argument parser trims each entry — as any shell and any person would —
+   * so an operator typing the name exactly as it appears in Google still
+   * ended up with `Warehouses Summury` and got "Not a tab this extracts",
+   * naming a tab that is plainly there. Matching on case and inner spacing
+   * only, with the exact name still winning, means both spellings select it
+   * and nothing else becomes ambiguous.
+   */
+  const loose = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
   const wanted = opts.only
-    ? TABS_TO_EXTRACT.filter((t) => opts.only!.includes(t.tab))
+    ? TABS_TO_EXTRACT.filter(
+      (t) => opts.only!.some((n) => n === t.tab || loose(n) === loose(t.tab)))
     : TABS_TO_EXTRACT;
   if (opts.only) {
     const unknown = opts.only.filter(
-      (n) => !TABS_TO_EXTRACT.some((t) => t.tab === n));
-    if (unknown.length) throw new Error(`Not a tab this extracts: ${unknown.join(', ')}`);
+      (n) => !TABS_TO_EXTRACT.some(
+        (t) => t.tab === n || loose(t.tab) === loose(n)));
+    if (unknown.length) {
+      throw new Error(`Not a tab this extracts: ${unknown.join(', ')}\n`
+        + `  Known: ${TABS_TO_EXTRACT.map((t) => JSON.stringify(t.tab)).join(', ')}`);
+    }
   }
 
   let totalRows = 0, totalQuarantined = 0;
