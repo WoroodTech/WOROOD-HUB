@@ -202,7 +202,17 @@ export class FinancePaymentsService {
         && !(await this.accounts.check(dto.zohoToAccountId, 'custody'))) {
       throw new BadRequestException('That is not a petty-cash account.');
     }
-    if (kind === 'EXPENSE' && dto.zohoExpenseAccountId
+    /*
+     * Checked for a vendor payment as well, not only an expense.
+     *
+     * Finance now names the expense account on vendor payments too — the
+     * ones that come from Purchasing — so the field exists on that form and
+     * whatever it sends has to be a real expense account. Zoho books a
+     * vendor payment against the supplier rather than a ledger line, so the
+     * value is recorded here rather than posted; recording a wrong id would
+     * be worse than recording none.
+     */
+    if (kind !== 'CUSTODY' && dto.zohoExpenseAccountId
         && !(await this.accounts.check(dto.zohoExpenseAccountId, 'expense'))) {
       throw new BadRequestException('That is not an expense account.');
     }
@@ -285,6 +295,11 @@ export class FinancePaymentsService {
       own: r.requester_id === p.id,
       managesDepartment: (p.managedDepartmentIds ?? []).includes(r.department_id),
       requestingDepartmentIsLite: !!r.department_is_lite,
+      /* The same rule as the request itself: what Purchases priced it at is
+         not shown to the person who raised it. Without this line the amount
+         would be hidden on the request and then readable in the payments
+         beneath it, which is the kind of gap that makes a rule pointless. */
+      pricedByPurchases: r.route === 'purchases',
     });
     if (!lens.money) {
       return { payments: [], paid: null, remaining: null, hidden: true };

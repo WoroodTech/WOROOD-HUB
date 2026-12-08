@@ -95,8 +95,7 @@ export class PurchasePricing {
  */
 export class PurchaseOrderForApproval {
   @IsArray() @ArrayMaxSize(40) @ValidateNested({ each: true })
-  @Type(() => PurchaseOrderLineDto) lines!: PurchaseOrderLineDto[];
-}
+  @Type(() => PurchaseOrderLineDto) lines!: PurchaseOrderLineDto[];}
 
 export class DecideRequest {
   @IsIn(['APPROVED', 'REJECTED']) decision!: 'APPROVED' | 'REJECTED';

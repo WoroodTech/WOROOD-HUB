@@ -329,6 +329,73 @@ export class ZohoBooksClient {
   }
 
   /**
+   * Put a file on a Zoho record.
+   *
+   * Its own method rather than a flag on `call`, because almost nothing is
+   * shared: the body is multipart, the Content-Type must be left for fetch
+   * to set (it carries the boundary, and naming it by hand is the classic
+   * way to get "no file was uploaded" back from a server that did receive
+   * one), and there is nothing to JSON.stringify.
+   *
+   * The mode rules are the same as everywhere else. A dry run does not send
+   * files any more than it sends orders.
+   */
+  async upload(
+    path: string, file: { name: string; type: string; bytes: Buffer },
+  ): Promise<any> {
+    if (this.mode === 'off') {
+      throw new ZohoError(503,
+        'the connection is switched off on this server (ZOHO_MODE is '
+        + `"${config.zoho.mode}"; it must be "live" to send anything).`);
+    }
+    if (!this.configured) {
+      throw new ZohoError(503, 'not configured on this server.');
+    }
+    if (this.mode === 'dry') {
+      this.log.log(`[dry] POST ${path} attachment ${file.name}`);
+      throw new ZohoDryModeError(
+        `the connection is in dry mode, so ${file.name} was not uploaded.`);
+    }
+
+    const token = await this.tokens.getToken();
+    const form = new FormData();
+    form.append('attachment',
+      new Blob([new Uint8Array(file.bytes)], { type: file.type }), file.name);
+
+    const query = new URLSearchParams({
+      organization_id: config.zoho.organizationId,
+    });
+
+    let res: Response;
+    try {
+      res = await fetch(`${this.base}${path}?${query}`, {
+        method: 'POST',
+        headers: { Authorization: `Zoho-oauthtoken ${token}` },
+        body: form,
+        /* Longer than the 30s the JSON calls get: this one is carrying a
+           file across the wire, and a ten-megabyte scan on a bad line is
+           slow rather than broken. */
+        signal: AbortSignal.timeout(120_000),
+      });
+    } catch (e: any) {
+      throw new ZohoError(0, `Zoho did not answer: ${e?.message ?? e}`,
+        undefined, true);
+    }
+
+    const json: any = await res.json().catch(() => ({}));
+    const code = Number(json?.code);
+    if (!res.ok || (Number.isFinite(code) && code !== 0)) {
+      throw new ZohoError(
+        res.status,
+        json?.message ?? `Zoho refused the attachment (${res.status})`,
+        Number.isFinite(code) ? code : undefined,
+        res.status === 429 || res.status >= 500,
+      );
+    }
+    return json;
+  }
+
+  /**
    * Every page of a list, not just the first.
    *
    * Zoho returns at most 200 rows per page and says so only in a

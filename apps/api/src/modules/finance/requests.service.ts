@@ -485,10 +485,75 @@ export class FinanceRequestsService {
       payload: { reference: result.reference, state: result.approval_state },
     });
 
+    /*
+     * Finance approving is what issues the order.
+     *
+     * Draft → Open in Zoho, which is the moment the order stops being a
+     * working copy and becomes something the supplier is held to. That is
+     * exactly what Finance's approval means, so the two happen together.
+     *
+     * It used to be a button on the purchase-order card, pressed by
+     * Purchasing whenever they remembered. Two things went wrong with that.
+     * Purchasing could issue an order before Finance had approved the money
+     * for it — committing the company to a figure nobody had signed off —
+     * and far more often nobody pressed it at all, so approved orders sat in
+     * Zoho as drafts and the supplier was never sent anything.
+     *
+     * After the commit, not inside it. The approval is the part that
+     * matters and is already recorded; an order Zoho would not issue must
+     * not roll back a decision three people made. `markReceived` is
+     * idempotent and refuses politely when there is nothing to issue, so a
+     * failure here leaves the order drafted and re-issuable rather than
+     * lost — and the card says which state it is in.
+     */
+    /* Read from the committed row rather than from the step computed before
+       the lock: APPROVED is reachable only from FINANCE_PENDING, so this is
+       the same condition stated in terms of what actually happened. */
+    if (decision === 'APPROVED' && result.approval_state === 'APPROVED') {
+      await this.issueTheOrder(id, result.reference);
+    }
+
     await this.tellTheRequester(result, decision, p);
     if (decision === 'APPROVED') await this.tellWhoeverIsNext(result);
 
     return this.view(p, result);
+  }
+
+  /**
+   * Move this request's purchase order from Draft to Open in Zoho.
+   *
+   * Swallows everything. The caller is a decision that has already been
+   * written down, and the whole point of doing this afterwards is that it
+   * cannot take that decision with it when Zoho is unreachable, in dry mode,
+   * or simply has no order for this request — which is the ordinary case for
+   * every request Purchasing never routed an order through.
+   */
+  private async issueTheOrder(id: string, reference: string) {
+    try {
+      /*
+       * `issue`, not `markReceived`.
+       *
+       * The same work without the principal check. `markReceived` is the
+       * route's entry point and demands `finance.purchases.decide`, which
+       * Finance does not hold — it is Purchasing's permission. Calling it
+       * here would have failed on every single approval, silently, because
+       * this method swallows.
+       *
+       * The authorisation that matters has already happened: this runs only
+       * after a Finance approval that `canDecide` allowed and the
+       * transaction above recorded.
+       */
+      const issued = await this.purchaseOrders.issue(id);
+      if (issued) {
+        this.log.log(`${reference}: purchase order issued in Zoho on Finance approval`);
+      }
+    } catch (e: any) {
+      /* Warned, not thrown. The order stays drafted in Zoho and on the card,
+         where somebody can see it did not go out. */
+      this.log.warn(
+        `${reference}: approved, but the purchase order could not be issued `
+        + `in Zoho — ${e?.message ?? e}`);
+    }
   }
 
   /**
@@ -948,14 +1013,27 @@ export class FinanceRequestsService {
       || (financeEyes && !departmentPrivate);
     if (!maySee) throw new NotFoundException('No such request.');
 
+    const view = await this.view(p, row);
     return {
-      ...(await this.view(p, row)),
-      approvals: await this.trail(id),
+      ...view,
+      /* The same answer the request itself gave: if the amount was taken
+         out of `view`, it does not come back in the history underneath. */
+      approvals: await this.trail(id, !view.hidden?.includes('requestedAmount')),
       notes: await this.notes(p, id),
     };
   }
 
-  private async trail(id: string) {
+  /**
+   * Who decided what, and when.
+   *
+   * `showAmounts` is the request's own lens, passed in. The trail records
+   * what the figure was at each decision — which is the right thing to keep
+   * and the wrong thing to show to somebody the figure is hidden from. It
+   * was the third place the price of a purchases request stayed readable
+   * after the Amount row had been taken off the request and the total off
+   * the order: "Purchases · Approved · at EGP 4,500", on the same page.
+   */
+  private async trail(id: string, showAmounts: boolean) {
     const rows = await query<any>(
       `SELECT a.step, a.decision, a.reason, a.created_at, a.amount_at_decision,
               u.full_name AS decided_by_name
@@ -965,7 +1043,8 @@ export class FinanceRequestsService {
     return rows.map((a) => ({
       step: a.step, decision: a.decision, reason: a.reason,
       decidedBy: a.decided_by_name,
-      amountAtDecision: a.amount_at_decision === null ? null : Number(a.amount_at_decision),
+      amountAtDecision: !showAmounts || a.amount_at_decision === null
+        ? null : Number(a.amount_at_decision),
       at: new Date(a.created_at).toISOString(),
     }));
   }
@@ -1255,6 +1334,9 @@ export class FinanceRequestsService {
       requestingDepartmentIsLite: row.department_is_lite !== undefined
         ? !!row.department_is_lite
         : await this.isLite(row.department_id),
+      /* Purchases priced it, so the figure is theirs and Finance's — not
+         the requester's, even though they raised it. */
+      pricedByPurchases: row.route === 'purchases',
     });
 
     return project({

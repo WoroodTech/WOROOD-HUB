@@ -1223,15 +1223,35 @@ export interface PurchaseOrder {
   vendorName: string;
   /** Continues the supplier's own numbering; computed from their bills. */
   reference: string | null;
-  lines: PurchaseOrderLine[];
+  /** `rate` is absent for a reader who may not see money. */
+  lines: Array<Partial<PurchaseOrderLine> & { name: string; quantity: number }>;
   total: number | null;
   status: 'PENDING' | 'DRAFTED' | 'FAILED';
   zohoPoId: string | null;
   zohoPoNumber: string | null;
-  /** When Purchasing marked it received (Draft → Open in Zoho), if it has. */
+  /**
+   * When the order went from Draft to Open in Zoho.
+   *
+   * Set when Finance approves the request, which is the moment the order
+   * becomes one the supplier is held to. It used to be set by a button
+   * Purchasing pressed, which let an order be issued before the money was
+   * approved and, far more often, left approved orders sitting as drafts.
+   */
   issuedAt: string | null;
+  /** The Zoho account the lines are booked to, chosen when the order is raised. */
+  expenseAccountId: string | null;
+  /** Its name, looked up while the accounts cache still has it. */
+  expenseAccountName: string | null;
   error: string | null;
   createdAt: string | null;
+  /**
+   * Money taken off this order for this reader, not blanked.
+   *
+   * Contains 'total' and 'rate' when the person is not entitled to the
+   * figures -- the requester on a purchases-routed request, or anyone in a
+   * department that never sees money. Same shape as FinanceRequest.hidden.
+   */
+  hidden?: string[];
 }
 
 export interface ZohoVendor {

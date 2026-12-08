@@ -745,8 +745,28 @@ export function FinanceNew() {
               <input type="file" hidden multiple
                      accept="image/jpeg,image/png,image/webp,application/pdf"
                      onChange={(e) => {
-                       setPending((f) => [...f, ...Array.from(e.target.files ?? [])]);
-                       /* Cleared so the same file can be picked again. */
+                       /*
+                        * Read the files NOW, not inside the updater.
+                        *
+                        * This is why picking a file on this page did nothing
+                        * while the same control works on the request page.
+                        * `Array.from(e.target.files)` used to sit inside the
+                        * `setPending` callback, which React does not run
+                        * immediately — it runs it while re-rendering, by
+                        * which time the `e.target.value = ''` below has
+                        * already fired and emptied `e.target.files`. So the
+                        * updater appended an empty list every time: the file
+                        * dialog opened, a file was chosen, and nothing
+                        * appeared.
+                        *
+                        * Reading eagerly into a const captures the FileList
+                        * before it is cleared. The clearing still has to
+                        * happen, and has to happen after — without it,
+                        * picking the same file twice fires no change event
+                        * at all.
+                        */
+                       const picked = Array.from(e.target.files ?? []);
+                       setPending((f) => [...f, ...picked]);
                        e.target.value = '';
                      }} />
             </label>
@@ -1910,7 +1930,9 @@ function PaymentsCard({ requestId, requestType, data, canRecord, onChanged }: {
           ...(zohoReady ? {
             zohoPaidThroughAccountId: payFrom || undefined,
             ...(isPettyCash ? { zohoToAccountId: custodyTo || undefined } : {}),
-            ...(!isPettyCash && !isVendorPayment
+            /* Sent for a vendor payment too, where it is recorded rather
+               than posted — Zoho books those against the supplier. */
+            ...(!isPettyCash
               ? { zohoExpenseAccountId: expenseAccount || undefined } : {}),
           } : {}),
         },
@@ -2036,9 +2058,29 @@ function PaymentsCard({ requestId, requestType, data, canRecord, onChanged }: {
                         value: a.id, label: a.name,
                       }))} />
                   </label>
-                ) : isVendorPayment ? null : (
+                ) : (
+                  /*
+                   * Shown for a vendor payment too, which it was not before.
+                   *
+                   * The branch here used to be `isVendorPayment ? null :`,
+                   * so the field vanished on exactly the requests that come
+                   * from Purchasing — every one of those is typed Vendors
+                   * Payments. Finance opened the payment form on a purchase
+                   * they had just approved and found nowhere to say what it
+                   * was spending on, which is why it looked as though the
+                   * field had been deleted.
+                   *
+                   * Optional rather than required on a vendor payment: Zoho
+                   * books that against the supplier rather than an expense
+                   * line, so this records Finance's answer in the portal and
+                   * does not hold the payment up when it is left blank.
+                   */
                   <label className="field">
-                    <span className="field__label">Expense account</span>
+                    <span className="field__label">
+                      Expense account
+                      {isVendorPayment
+                        ? <span className="field__opt"> optional</span> : null}
+                    </span>
                     <SearchSelect
                       value={expenseAccount} onChange={setExpenseAccount}
                       placeholder="Search expense accounts…"
@@ -2069,6 +2111,9 @@ function PaymentsCard({ requestId, requestType, data, canRecord, onChanged }: {
                          would be recorded and then sit dead in the queue. */
                       || (zohoReady && (!payFrom
                         || (isPettyCash && !custodyTo)
+                        /* Not required on a vendor payment: Zoho has
+                           nowhere to put it there, so insisting would block
+                           a payment over a field that changes nothing. */
                         || (!isPettyCash && !isVendorPayment && !expenseAccount)))}
                     onClick={() => void record()}>
               {busy ? 'Recording…' : 'Record payment'}
@@ -2190,6 +2235,16 @@ function PurchaseOrderFields({
   lines: POLine[];
   onChange: (lines: POLine[]) => void;
 }) {
+  /*
+   * No expense-account chooser here, deliberately.
+   *
+   * It was briefly added to this form and that was the wrong desk. The
+   * purchase order belongs to Purchasing from end to end — they source it,
+   * price it and raise it — and which ledger account the spending lands in
+   * is Finance's call, made on the payment form where it has always been
+   * made. Asking Purchasing for it put an accounting decision in front of
+   * somebody who is buying chairs.
+   */
   /*
    * The next number, read as soon as the fields appear.
    *
@@ -2341,7 +2396,14 @@ function PurchaseOrderCard({ requestId }: { requestId: string }) {
         <dt>Number</dt>
         <dd><strong>{order.zohoPoNumber ?? order.reference ?? '—'}</strong></dd>
         <dt>Supplier</dt><dd>{order.vendorName}</dd>
-        <dt>Total</dt><dd>{order.total !== null ? money(order.total) : '—'}</dd>
+        {/* Absent, not em-dashed, for a reader who may not see money: a
+            dash in a Total row reads as "nobody has costed it yet". */}
+        {order.hidden?.includes('total') ? null : (
+          <>
+            <dt>Total</dt>
+            <dd>{order.total !== null ? money(order.total) : '—'}</dd>
+          </>
+        )}
         <dt>Status</dt>
         <dd>
           {order.issuedAt
@@ -2355,35 +2417,54 @@ function PurchaseOrderCard({ requestId }: { requestId: string }) {
           {order.lines.map((l, i) => (
             <li key={i}>
               <span>{l.name}</span>
-              <span className="muted">{l.quantity} × {money(l.rate)}</span>
+              {/* What was ordered and how many, always. What each one cost,
+                  only for the people entitled to the figure — otherwise the
+                  total taken off the row above is simply re-readable here,
+                  one multiplication later. */}
+              <span className="muted">
+                {l.rate === undefined
+                  ? `× ${l.quantity}`
+                  : `${l.quantity} × ${money(l.rate)}`}
+              </span>
             </li>
           ))}
         </ul>
       ) : null}
 
       {/*
-        * No "Mark as received" here any more.
+        * One hint paragraph, not two stacked.
         *
-        * Issuing a draft order — Zoho's Draft → Open — is a decision taken in
-        * Zoho, alongside the billing and the payment that follow it, and
-        * having a second button for it in the portal split the same act
-        * across two systems. Somebody issuing the order in Zoho left the
-        * portal still showing Draft; somebody pressing the button here moved
-        * an order the Zoho approver had not looked at yet.
+        * `.field__hint` carries `margin-top: -8px` so it tucks under the
+        * field above it. Two in a row therefore each pull up by eight pixels
+        * and land on top of each other — which is exactly what happened when
+        * "Booked to …" was added as its own paragraph above this one, with
+        * the two lines overprinting and neither readable.
         *
-        * The portal's job ends at raising the draft. What happens to it
-        * afterwards is read back, not driven from here, so this card now
-        * reports the state rather than offering to change it.
+        * The ledger account is also money's business: it is shown to the
+        * people who see the figures and left off for everybody else, on the
+        * same lens that removes the total. Which account a purchase lands in
+        * is bookkeeping, and the person who asked for the chair has no more
+        * use for it than for the price.
         *
-        * The route behind the old button still exists
-        * (POST requests/:id/purchase-order/received) so anything already
-        * scripted against it keeps working; nothing in the portal calls it.
+        * The "Mark as received" button is gone; everything else here stayed.
+        * Issuing the order is no longer a button because it is no longer a
+        * separate act: Finance approving the request issues it, which is the
+        * moment it becomes an order the supplier is held to. A button for it
+        * meant Purchasing could issue an order Finance had not approved yet,
+        * and that somebody forgetting to press it left a real commitment
+        * sitting in Zoho as a draft. The route behind it still exists for
+        * anything scripted against it; nothing in the portal calls it.
         */}
       <p className="field__hint">
         {order.issuedAt
-          ? 'Issued in Zoho. Billing and payment are done there.'
-          : 'A draft in Zoho. Issuing it, billing it and paying it are all '
-            + 'done in Zoho; this card follows along.'}
+          ? 'Issued in Zoho when Finance approved. Billing and payment are '
+            + 'done there.'
+          : 'A draft in Zoho. It is issued automatically when Finance '
+            + 'approves the request — no bill is raised and the order is not '
+            + 'closed.'}
+        {order.expenseAccountName && !order.hidden?.includes('total') ? (
+          <> Booked to <strong>{order.expenseAccountName}</strong>.</>
+        ) : null}
       </p>
     </Card>
   );
