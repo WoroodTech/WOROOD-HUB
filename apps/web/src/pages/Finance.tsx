@@ -745,8 +745,28 @@ export function FinanceNew() {
               <input type="file" hidden multiple
                      accept="image/jpeg,image/png,image/webp,application/pdf"
                      onChange={(e) => {
-                       setPending((f) => [...f, ...Array.from(e.target.files ?? [])]);
-                       /* Cleared so the same file can be picked again. */
+                       /*
+                        * Read the files NOW, not inside the updater.
+                        *
+                        * This is why picking a file on this page did nothing
+                        * while the same control works on the request page.
+                        * `Array.from(e.target.files)` used to sit inside the
+                        * `setPending` callback, which React does not run
+                        * immediately — it runs it while re-rendering, by
+                        * which time the `e.target.value = ''` below has
+                        * already fired and emptied `e.target.files`. So the
+                        * updater appended an empty list every time: the file
+                        * dialog opened, a file was chosen, and nothing
+                        * appeared.
+                        *
+                        * Reading eagerly into a const captures the FileList
+                        * before it is cleared. The clearing still has to
+                        * happen, and has to happen after — without it,
+                        * picking the same file twice fires no change event
+                        * at all.
+                        */
+                       const picked = Array.from(e.target.files ?? []);
+                       setPending((f) => [...f, ...picked]);
                        e.target.value = '';
                      }} />
             </label>
@@ -827,6 +847,19 @@ export function FinanceRequestPage() {
   const [poLines, setPoLines] = useState<POLine[]>(
     [{ name: '', quantity: '1', rate: '' }]);
 
+  /* Which Zoho account the order's lines are booked to. Chosen here rather
+     than guessed on the server, which is what used to happen. */
+  const [poAccount, setPoAccount] = useState('');
+
+  /* Whether choosing one is even possible on this server. Only used to
+     decide whether the Approve button may insist on it. */
+  const expenseAccountsReady = useQuery({
+    queryKey: qk.financeZohoAccounts,
+    queryFn: () => api<ZohoAccountLists>('/finance/zoho/accounts'),
+    staleTime: 60 * 60_000,
+    select: (d) => d.expense.length > 0,
+  });
+
   /**
    * Why Approve is not available yet.
    *
@@ -840,6 +873,13 @@ export function FinanceRequestPage() {
     const filled = poLines.filter((l) => l.name.trim());
     if (!filled.length) return 'Add what is being bought.';
     if (filled.some((l) => !(Number(l.rate) > 0))) return 'Every line needs a rate.';
+    /* Said here rather than discovered on submit. The server refuses an
+       order with no account once the chart has been synced, and finding
+       that out by pressing Approve and reading an error is a worse way to
+       learn it than a disabled button that explains itself. */
+    if (expenseAccountsReady.data && !poAccount) {
+      return 'Choose which account this is booked to.';
+    }
 
     const total = filled.reduce(
       (n, l) => n + (Number(l.quantity) || 0) * (Number(l.rate) || 0), 0);
@@ -913,9 +953,13 @@ export function FinanceRequestPage() {
               && pricing.type === 'Vendors Payments'
             ? {
               purchaseOrder: {
-                /* Lines only. The supplier travels in `pricing` above, and
-                   sending it twice would let the two disagree about who is
-                   being paid with nothing to say which is right. */
+                /* The supplier is NOT sent here: it travels in `pricing`
+                   above, and sending it twice would let the two disagree
+                   about who is being paid with nothing to say which is
+                   right. The account is different — it belongs to the order,
+                   not to the request's pricing, and nothing else carries
+                   it. */
+                expenseAccountId: poAccount || undefined,
                 lines: poLines
                   .filter((l) => l.name.trim())
                   .map((l) => ({
@@ -1122,6 +1166,8 @@ export function FinanceRequestPage() {
               expectedTotal={Number(pricing.requestedAmount) || 0}
               lines={poLines}
               onChange={setPoLines}
+              expenseAccount={poAccount}
+              onExpenseAccount={setPoAccount}
             />
           ) : null}
 
@@ -2184,12 +2230,34 @@ export interface POLine { name: string; quantity: string; rate: string }
  */
 function PurchaseOrderFields({
   vendorName, expectedTotal, lines, onChange,
+  expenseAccount, onExpenseAccount,
 }: {
   vendorName: string;
   expectedTotal: number;
   lines: POLine[];
   onChange: (lines: POLine[]) => void;
+  /** Which Zoho account the lines are booked to. */
+  expenseAccount: string;
+  onExpenseAccount: (id: string) => void;
 }) {
+  /*
+   * The expense accounts, for the chooser below.
+   *
+   * This field is new on the order, and it is replacing something that was
+   * never visible: the server used to book every purchase order to whichever
+   * expense account sorted first by name, out of a chart of nearly two
+   * hundred, with nothing anywhere saying which. Finance found out at
+   * month-end.
+   *
+   * The same list and the same control as the payment form uses, so the two
+   * places a person picks an account behave identically.
+   */
+  const accounts = useQuery({
+    queryKey: qk.financeZohoAccounts,
+    queryFn: () => api<ZohoAccountLists>('/finance/zoho/accounts'),
+    staleTime: 60 * 60_000,
+  });
+  const expenseAccounts = accounts.data?.expense ?? [];
   /*
    * The next number, read as soon as the fields appear.
    *
@@ -2259,6 +2327,40 @@ function PurchaseOrderFields({
           </p>
         </label>
       </div>
+
+      {/*
+        * Which account this is booked to, directly under the supplier.
+        *
+        * Beside the two fixed fields above rather than down among the lines,
+        * because it describes the order as a whole: one account for every
+        * line on it, the same way the payment form asks once.
+        *
+        * Hidden entirely when nothing is synced, rather than shown empty. A
+        * server with no Zoho connection can still raise the order — the
+        * server lets that through — and an empty dropdown would read as a
+        * required field nobody can fill.
+        */}
+      {expenseAccounts.length ? (
+        <div className="formrow">
+          <label className="field field--wide">
+            <span className="field__label">
+              Expense account{' '}
+              <span className="field__opt">what this is booked to in Zoho</span>
+            </span>
+            <SearchSelect
+              value={expenseAccount} onChange={onExpenseAccount}
+              placeholder="Search expense accounts…"
+              options={expenseAccounts.map((a) => ({
+                value: a.id, label: a.name,
+              }))} />
+          </label>
+        </div>
+      ) : accounts.isFetched ? (
+        <p className="field__hint">
+          No expense accounts have been synced from Zoho, so Zoho will decide
+          where this is booked. Sync the accounts to choose.
+        </p>
+      ) : null}
 
       <div className="polines polines--edit">
         {lines.map((l, i) => (
@@ -2361,30 +2463,38 @@ function PurchaseOrderCard({ requestId }: { requestId: string }) {
         </ul>
       ) : null}
 
+      {order.expenseAccountName ? (
+        <p className="field__hint">
+          Booked to <strong>{order.expenseAccountName}</strong>.
+        </p>
+      ) : null}
+
       {/*
-        * No "Mark as received" here any more.
+        * The "Mark as received" button is gone; everything else here stayed.
         *
-        * Issuing a draft order — Zoho's Draft → Open — is a decision taken in
-        * Zoho, alongside the billing and the payment that follow it, and
-        * having a second button for it in the portal split the same act
-        * across two systems. Somebody issuing the order in Zoho left the
-        * portal still showing Draft; somebody pressing the button here moved
-        * an order the Zoho approver had not looked at yet.
+        * Issuing the order is no longer a button because it is no longer a
+        * separate act: Finance approving the request issues it, which is the
+        * moment it actually becomes an order the supplier is held to. A
+        * button for it meant Purchasing could issue an order Finance had not
+        * approved yet, and that somebody forgetting to press it left a real
+        * commitment sitting in Zoho as a draft.
         *
-        * The portal's job ends at raising the draft. What happens to it
-        * afterwards is read back, not driven from here, so this card now
-        * reports the state rather than offering to change it.
-        *
-        * The route behind the old button still exists
-        * (POST requests/:id/purchase-order/received) so anything already
-        * scripted against it keeps working; nothing in the portal calls it.
+        * So this card reports the state rather than offering to change it,
+        * and says which of the two moments it is waiting for. The route
+        * behind the old button still exists for anything scripted against
+        * it; nothing in the portal calls it.
         */}
-      <p className="field__hint">
-        {order.issuedAt
-          ? 'Issued in Zoho. Billing and payment are done there.'
-          : 'A draft in Zoho. Issuing it, billing it and paying it are all '
-            + 'done in Zoho; this card follows along.'}
-      </p>
+      {order.issuedAt ? (
+        <p className="field__hint">
+          Issued in Zoho when Finance approved. Billing and payment are done
+          there.
+        </p>
+      ) : (
+        <p className="field__hint">
+          A draft in Zoho. It is issued automatically when Finance approves
+          the request — no bill is raised and the order is not closed.
+        </p>
+      )}
     </Card>
   );
 }

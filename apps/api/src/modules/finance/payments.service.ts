@@ -285,6 +285,11 @@ export class FinancePaymentsService {
       own: r.requester_id === p.id,
       managesDepartment: (p.managedDepartmentIds ?? []).includes(r.department_id),
       requestingDepartmentIsLite: !!r.department_is_lite,
+      /* The same rule as the request itself: what Purchases priced it at is
+         not shown to the person who raised it. Without this line the amount
+         would be hidden on the request and then readable in the payments
+         beneath it, which is the kind of gap that makes a rule pointless. */
+      pricedByPurchases: r.route === 'purchases',
     });
     if (!lens.money) {
       return { payments: [], paid: null, remaining: null, hidden: true };

@@ -1228,8 +1228,19 @@ export interface PurchaseOrder {
   status: 'PENDING' | 'DRAFTED' | 'FAILED';
   zohoPoId: string | null;
   zohoPoNumber: string | null;
-  /** When Purchasing marked it received (Draft → Open in Zoho), if it has. */
+  /**
+   * When the order went from Draft to Open in Zoho.
+   *
+   * Set when Finance approves the request, which is the moment the order
+   * becomes one the supplier is held to. It used to be set by a button
+   * Purchasing pressed, which let an order be issued before the money was
+   * approved and, far more often, left approved orders sitting as drafts.
+   */
   issuedAt: string | null;
+  /** The Zoho account the lines are booked to, chosen when the order is raised. */
+  expenseAccountId: string | null;
+  /** Its name, looked up while the accounts cache still has it. */
+  expenseAccountName: string | null;
   error: string | null;
   createdAt: string | null;
 }

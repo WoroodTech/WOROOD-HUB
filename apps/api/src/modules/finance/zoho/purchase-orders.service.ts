@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { Principal, can } from '../../../common/auth';
 import { one, query } from '../../../common/db';
+import { config } from '../../../common/config';
 import { ZohoBooksClient } from './books-client';
 
 const PURCHASES = 'finance.purchases.decide';
@@ -261,6 +262,8 @@ export class PurchaseOrdersService {
     /* What the request was priced at, when the approval has not been
        recorded yet and the row still carries the old figure. */
     expectedTotal?: number;
+    /** Which account the lines are booked to, chosen by Purchasing. */
+    expenseAccountId?: string;
   }) {
     this.assertPurchases(p);
 
@@ -350,24 +353,6 @@ export class PurchaseOrdersService {
         + 'first — an order for a different figure is money nobody approved.');
     }
 
-    const row = existing
-      ? await one<any>(
-          `UPDATE fin_purchase_orders
-              SET vendor_zoho_id=$2, vendor_name=$3, reference=$4, lines=$5,
-                  total=$6, status='PENDING', error=NULL
-            WHERE id=$1 RETURNING *`,
-          /* Null until Zoho answers: the number is Zoho's to assign, and
-             writing a guess here would be a reference nothing matches. */
-          [existing.id, dto.vendorId, dto.vendorName, null,
-           JSON.stringify(lines), total])
-      : await one<any>(
-          `INSERT INTO fin_purchase_orders
-             (request_id, vendor_zoho_id, vendor_name, reference, lines, total,
-              created_by_id)
-           VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-          [requestId, dto.vendorId, dto.vendorName, null,
-           JSON.stringify(lines), total, p.id]);
-
     /*
      * A purchase account for the lines.
      *
@@ -378,15 +363,66 @@ export class PurchaseOrdersService {
      * account-based line is, and how a service or a one-off purchase goes on
      * an order without first being invented as an item.
      *
-     * One expense account for the lot, chosen by name so it is stable rather
-     * than depending on row order. If none is synced the order goes out
-     * without one and Zoho decides — no worse than before, which is where
-     * this was failing.
+     * Purchasing chooses which account. It used to be picked here, by
+     * `ORDER BY account_name LIMIT 1` — whichever expense account sorts
+     * first — so every order the portal has ever raised went to that one,
+     * silently, with nothing on the screen saying so. The chart has nearly
+     * two hundred lines; a default that cannot be seen or changed is not a
+     * default, it is a mistake waiting for month-end.
+     *
+     * Validated against the cache rather than trusted: the id arrives from a
+     * form, and an id that is not an expense account would be refused by
+     * Zoho with a message about line items that names nothing useful.
      */
-    const purchaseAccount = await one<any>(
-      `SELECT account_id FROM fin_zoho_accounts
-        WHERE active AND is_expense ORDER BY account_name LIMIT 1`);
-    const accountId: string | null = purchaseAccount?.account_id ?? null;
+    let accountId: string | null = null;
+    if (dto.expenseAccountId) {
+      const chosen = await one<any>(
+        `SELECT account_id FROM fin_zoho_accounts
+          WHERE account_id = $1 AND active AND is_expense`, [dto.expenseAccountId]);
+      if (!chosen) {
+        throw new BadRequestException(
+          'That is not an expense account. Pick one from the list — if it is '
+          + 'missing, sync the accounts from Zoho first.');
+      }
+      accountId = chosen.account_id;
+    } else if (await this.accountsSynced()) {
+      /*
+       * Synced, and still nothing chosen: refuse rather than guess.
+       *
+       * The old fallback is what this change exists to remove. Falling back
+       * to it here would keep every order that happens to omit the field
+       * going to the same wrong account, which is the bug with an extra step.
+       */
+      throw new BadRequestException(
+        'Choose which account this is booked to before raising the order.');
+    }
+    /* No accounts synced at all: Zoho decides, as it did before. A server
+       that has never synced is a different situation from a person who did
+       not choose, and blocking it would stop a portal being set up. */
+
+    const row = existing
+      ? await one<any>(
+          `UPDATE fin_purchase_orders
+              SET vendor_zoho_id=$2, vendor_name=$3, reference=$4, lines=$5,
+                  total=$6, zoho_expense_account_id=$7, status='PENDING',
+                  error=NULL
+            WHERE id=$1 RETURNING *`,
+          /* Null until Zoho answers: the number is Zoho's to assign, and
+             writing a guess here would be a reference nothing matches. */
+          [existing.id, dto.vendorId, dto.vendorName, null,
+           JSON.stringify(lines), total, accountId])
+      : await one<any>(
+          `INSERT INTO fin_purchase_orders
+             (request_id, vendor_zoho_id, vendor_name, reference, lines, total,
+              zoho_expense_account_id, created_by_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+          [requestId, dto.vendorId, dto.vendorName, null,
+           JSON.stringify(lines), total, accountId, p.id]);
+
+    /* What was attached to the request, as something a person in Zoho can
+       follow back. Built before the call so a failure to read the files
+       cannot lose an order that Zoho has already taken. */
+    const notes = await this.requestNotes(requestId, r.reference);
 
     try {
       const out = await this.books.call('POST', '/purchaseorders', {
@@ -404,6 +440,7 @@ export class PurchaseOrdersService {
           /* Draft, always. Approving a purchase order is a decision taken in
              Zoho, where that approval chain lives. */
           status: 'draft',
+          ...(notes ? { notes } : {}),
           line_items: lines.map((l) => ({
             name: l.name.slice(0, 200),
             quantity: l.quantity,
@@ -439,7 +476,14 @@ export class PurchaseOrdersService {
            supplier and the accounts both see. */
         [requestId, zohoNumber || null, dto.vendorName, dto.vendorId]);
 
-      return this.view({ ...row, status: 'DRAFTED', zoho_po_id: poId });
+      /* The number Zoho just assigned, carried into the answer. `row` is the
+         copy read before the call, when the reference was still null — so
+         without these three the page that raised the order showed a blank
+         where the number is until something refetched. */
+      return this.withAccountName({
+        ...row, status: 'DRAFTED', zoho_po_id: poId,
+        zoho_po_number: zohoNumber, reference: zohoNumber,
+      });
     } catch (e: any) {
       /* Recorded as failed rather than thrown away, so the lines somebody
          typed survive and the attempt can be repeated without retyping them.
@@ -493,8 +537,46 @@ export class PurchaseOrdersService {
       throw new BadRequestException(
         'The order is not in Zoho yet, so it cannot be marked as received.');
     }
-    if (po.issued_at) return this.view(po);  // already done
+    if (po.issued_at) return this.withAccountName(po);  // already done
 
+    const updated = await this.openInZoho(po, p.id);
+    return this.withAccountName(updated);
+  }
+
+  /**
+   * Issue this request's order, with no permission check and no complaint.
+   *
+   * Called when Finance approves the request, which is the moment the order
+   * becomes real. The authorisation happened there: `canDecide` allowed the
+   * approval and the transaction recorded it. Going through `markReceived`
+   * instead would demand `finance.purchases.decide` — Purchasing's
+   * permission, which the person from Finance approving the money does not
+   * hold — so every approval would have failed to issue anything.
+   *
+   * Returns whether it actually issued something. The ordinary case is a
+   * request with no purchase order at all, and that is not a problem to
+   * report; nor is one somebody already opened in Zoho by hand.
+   */
+  async issue(requestId: string): Promise<boolean> {
+    const po = await one<any>(
+      `SELECT * FROM fin_purchase_orders WHERE request_id=$1`, [requestId]);
+    if (!po || po.status !== 'DRAFTED' || !po.zoho_po_id || po.issued_at) {
+      return false;
+    }
+    await this.openInZoho(po, po.created_by_id);
+    return true;
+  }
+
+  /**
+   * Zoho's Draft → Open, and the row that records it.
+   *
+   * `issuedById` is who the portal holds responsible for the order going
+   * out. On the manual path that is whoever pressed the button; on the
+   * automatic one it is the person who raised the order, not the Finance
+   * approver — the approver authorised the money, Purchasing committed to
+   * the supplier, and the column has always meant the latter.
+   */
+  private async openInZoho(po: any, issuedById: string) {
     try {
       /* Zoho's own path for Draft → Open. No body; the id and the
          organisation are the whole request. */
@@ -506,22 +588,22 @@ export class PurchaseOrdersService {
          error: the state we wanted is the state it is in. */
       if (!/already|cannot be marked|open/i.test(text)) {
         throw new BadRequestException(
-          `Zoho would not mark the order as received: ${text}`);
+          `Zoho would not issue the order: ${text}`);
       }
     }
 
     const updated = await one<any>(
       `UPDATE fin_purchase_orders
           SET issued_at=now(), issued_by_id=$2
-        WHERE id=$1 RETURNING *`, [po.id, p.id]);
-    this.log.log(`${po.zoho_po_number ?? po.id} marked received by ${p.id}`);
-    return this.view(updated);
+        WHERE id=$1 RETURNING *`, [po.id, issuedById]);
+    this.log.log(`${po.zoho_po_number ?? po.id} issued in Zoho`);
+    return updated;
   }
 
   async forRequest(p: Principal, requestId: string) {
     const row = await one<any>(
       `SELECT * FROM fin_purchase_orders WHERE request_id=$1`, [requestId]);
-    return row ? this.view(row) : null;
+    return row ? this.withAccountName(row) : null;
   }
 
   private view(row: any) {
@@ -536,12 +618,96 @@ export class PurchaseOrdersService {
       status: row.status,
       zohoPoId: row.zoho_po_id,
       zohoPoNumber: row.zoho_po_number,
-      /* So the button knows it has been pressed, and the page can show the
-         order as issued rather than draft. */
+      /* So the page can show the order as issued rather than draft. */
       issuedAt: row.issued_at ? new Date(row.issued_at).toISOString() : null,
+      /* Which account the lines were booked against. The name, not just the
+         id: "4000-01" tells nobody anything, and this is the one fact about
+         the order that Finance cannot check anywhere else in the portal. */
+      expenseAccountId: row.zoho_expense_account_id ?? null,
+      expenseAccountName: row.expense_account_name ?? null,
       error: row.error,
       createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
     };
+  }
+
+  /**
+   * The row plus the name of whatever it was booked to.
+   *
+   * A join rather than a column: the name belongs to the accounts cache and
+   * changes when somebody renames it in Zoho, so copying it onto the order
+   * would freeze a label that is supposed to follow. A left join, because an
+   * account retired in Zoho leaves the cache and the order still has to come
+   * back -- with the id it recorded and no name, which is the honest answer.
+   */
+  private async withAccountName(row: any) {
+    if (!row?.zoho_expense_account_id) return this.view(row);
+    const a = await one<any>(
+      `SELECT account_name FROM fin_zoho_accounts WHERE account_id = $1`,
+      [row.zoho_expense_account_id]);
+    return this.view({ ...row, expense_account_name: a?.account_name ?? null });
+  }
+
+  /** Whether the accounts cache has anything in it at all. */
+  private async accountsSynced(): Promise<boolean> {
+    const row = await one<any>(
+      `SELECT 1 AS yes FROM fin_zoho_accounts WHERE active AND is_expense LIMIT 1`);
+    return !!row;
+  }
+
+  /**
+   * The order's note in Zoho: where this came from, and what came with it.
+   *
+   * Whoever opens a purchase order in Zoho Books sees a supplier, some lines
+   * and a total. The quotation it was priced from, the invoice, the photo of
+   * the thing being replaced — all of that is attached to the request in the
+   * portal, and from Zoho there was no way to know it existed, let alone
+   * find it. The order got approved on the strength of the number alone.
+   *
+   * A link to the request, not links to the files. The file URLs this API
+   * hands out are presigned and last ten minutes; written into a Zoho record
+   * that people read weeks later, they would be dead links that look like
+   * broken attachments. The request page is permanent, and it checks who is
+   * asking before showing anything — which a presigned URL pasted into a
+   * shared accounting system very much does not.
+   *
+   * The file names are listed because they are the useful part at a glance:
+   * "three files" is not worth crossing systems for, "Quotation
+   * El-Shorouk.pdf" is.
+   *
+   * Failures are swallowed. This is a courtesy on the order; an order that
+   * Zoho would otherwise have accepted must not fail because the attachments
+   * could not be listed.
+   */
+  private async requestNotes(
+    requestId: string, reference: string | null,
+  ): Promise<string | null> {
+    try {
+      const files = await query<any>(
+        `SELECT original_name FROM fin_request_files
+          WHERE request_id = $1 AND status = 'READY' AND deleted_at IS NULL
+          ORDER BY created_at`, [requestId]);
+
+      const link = config.portalOrigin
+        ? `${config.portalOrigin}/finance/requests/${requestId}`
+        : null;
+
+      const parts: string[] = [];
+      if (reference) parts.push(`WOROOD HUB request ${reference}`);
+      if (link) parts.push(link);
+      if (files.length) {
+        parts.push(
+          `Attached (${files.length}): `
+          + files.map((f) => f.original_name ?? 'file').join(', '));
+      }
+      /* Zoho's notes field is not unbounded, and a request with forty files
+         should not push the useful first two lines out of sight. */
+      const text = parts.join('\n');
+      return text ? text.slice(0, 1000) : null;
+    } catch (e: any) {
+      this.log.warn(`could not build the Zoho note for ${requestId}: `
+        + `${e?.message ?? e}`);
+      return null;
+    }
   }
 
   /**

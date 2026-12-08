@@ -96,6 +96,9 @@ export class PurchasePricing {
 export class PurchaseOrderForApproval {
   @IsArray() @ArrayMaxSize(40) @ValidateNested({ each: true })
   @Type(() => PurchaseOrderLineDto) lines!: PurchaseOrderLineDto[];
+
+  /** Which Zoho account the lines are booked to. See DraftPurchaseOrder. */
+  @IsOptional() @IsString() @MaxLength(64) expenseAccountId?: string;
 }
 
 export class DecideRequest {
@@ -238,6 +241,16 @@ export class DraftPurchaseOrder {
   @IsString() @MaxLength(64) vendorId!: string;
   @IsString() @MaxLength(200) vendorName!: string;
   @IsOptional() @IsString() @MaxLength(100) reference?: string;
+
+  /**
+   * Which Zoho account the lines are booked to.
+   *
+   * Optional here, required in the service once the accounts have been
+   * synced -- so a server that has never connected to Zoho can still raise an
+   * order, and one that has cannot raise a nameless one. Checked against the
+   * cache there; this only says it is a string.
+   */
+  @IsOptional() @IsString() @MaxLength(64) expenseAccountId?: string;
 
   @IsArray() @ArrayMaxSize(40) @ValidateNested({ each: true })
   @Type(() => PurchaseOrderLineDto) lines!: PurchaseOrderLineDto[];
