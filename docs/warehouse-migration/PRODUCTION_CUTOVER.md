@@ -30,6 +30,13 @@ and one approved exclusion. The figures and the evidence are in
 All three Warehouse switches are **absent** from `api.env`. The application
 still reads and writes Google Sheets exactly as it did before.
 
+Separately, and not blocking: the Warehouse service-account key was
+exposed in a terminal session on 8 December and is to be replaced. The
+procedure is `SA-KEY-ROTATION.md`. It is independent of the cutover and
+can be done before or after it, but **not during the freeze** — a
+credential change mid-cutover adds a failure mode to the one window that
+cannot absorb one.
+
 **What is left is steps 9 to 15, and step 9 is the blocker.** The Real
 workbook is in active daily use — rows dated `12/8/2026` were being entered
 while the comparison above was running. The freeze has to be arranged with the
@@ -50,10 +57,11 @@ without it.
 | 5 | Review the plan | no | — |
 | 6 | Run the backfill, once | **yes** — fills the Warehouse tables | yes, trivially: nothing reads them |
 | 7 | Verify what landed | no | — |
-| 8 | Read comparison, for an agreed period | no | yes |
+| 8 | Read comparison against the Real workbook — **done** | no | — |
 | 9 | Freeze Warehouse writes | no | yes |
 | 10 | Final delta: re-extract, compare, import | **yes** | yes |
 | 11 | Reconcile again | no | — |
+| 11b | Re-run the read comparison against the frozen workbook | no | — |
 | 12 | Switch reads | no data change | yes, one variable |
 | 13 | **Switch writes** | **yes** | **point of no return** |
 | 14 | Unfreeze, final checks | — | — |
@@ -695,6 +703,30 @@ reaches a screen with nobody's name on it.
 
 ---
 
+## 11b. Re-run the read comparison — the eleven must become zero
+
+**Where:** off the server, read-only on both sides.
+**Changes production data:** no.
+
+Step 8 compared the migrated data with the Real workbook and found 2,288
+places agreeing, 11 differing, and 1 sheet-only. The 11 were the window's
+sales, entered after the 7 December extract. Step 10 has just imported that
+window, so **they should now be zero.**
+
+Take a copy of production into a non-production-named database and run:
+
+```bash
+DATABASE_URL=postgresql://.../wh_cutover_check WAREHOUSE_SPREADSHEET_ID=1887QJM7Y-rDp5Mm26yvfZRy7UI-dyFtuRAG5mPO8rHQ   npx tsx src/modules/warehouse/migration/compare-test-sheet.ts --json=out.json
+```
+
+**Expect:** every place agreeing except `Worood Gift Package Bag`, which is
+the approved `EXCLUDE` and stays. Any other difference is a row the delta did
+not carry across — **stop and find it before step 12.** This is cheap, it is
+the last check that costs nothing to fail, and it is the one that proves the
+screens will show the frozen sheet's own figures.
+
+---
+
 ## 12. Switch reads to PostgreSQL
 
 **Where:** on the server, inside the freeze.
@@ -772,9 +804,29 @@ sudo -u postgres psql -At -d worood_hub -c \
      WHERE import_run_id IS NULL AND posted_at > now() - interval '30 minutes'"
 ```
 
-Tell the team writes are open. Then post one real movement yourself and watch
-it land in `wh_movements` and **not** in the spreadsheet. That is the
-end-to-end proof.
+**Prove it before you tell anybody writes are open.** Post one real movement
+yourself and watch it land in `wh_movements` with `import_run_id IS NULL`,
+and confirm the spreadsheet did **not** receive it:
+
+```bash
+# the movement you just posted, by its own account
+sudo -u postgres psql -At -d worood_hub -c   "SELECT posted_at, source_tab, COALESCE(source_row,0)
+     FROM wh_movements WHERE import_run_id IS NULL
+    ORDER BY posted_at DESC LIMIT 3"
+
+# and nothing was queued for Google by it
+sudo -u postgres psql -At -d worood_hub -c   "SELECT COUNT(*) FROM wh_sheet_events WHERE created_at > now() - interval '10 minutes'"
+```
+
+**Expect:** the movement present, `source_row` 0 (the application writes no
+row number), and **zero** new sheet events. Open the Real workbook and
+confirm by eye that no row was added to `Scarves Inventory`.
+
+That is the end-to-end proof, and it is the gate on unfreezing. If the
+movement is not in `wh_movements`, or a sheet event appeared, roll back to
+`WAREHOUSE_WRITES=` empty and restart before anyone else posts.
+
+Only then tell the team writes are open.
 
 Take another backup once the first hour of real traffic has landed.
 

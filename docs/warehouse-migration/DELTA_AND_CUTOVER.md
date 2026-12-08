@@ -184,6 +184,15 @@ What "frozen" has to mean, mechanically:
 
 ## 6. Cutover procedure
 
+**Before any of it: every command names the Real workbook.** The server's
+`api.env` points at the Test copy `1JmOjN6x…`; this migration reads
+`1887QJM7Y-rDp5Mm26yvfZRy7UI-dyFtuRAG5mPO8rHQ`. `backfill.js` has no
+`--spreadsheet=` and takes the id from the environment, so step 5's
+re-extract must set `WAREHOUSE_SPREADSHEET_ID` itself. Step 6 is protected
+either way — `delta.ts` refuses to compare two runs that read different
+workbooks — but a cutover that stops at step 6 on a confusing error has
+still burned the freeze window.
+
 Each step names what makes it reversible.
 
 | # | step | reversible? |

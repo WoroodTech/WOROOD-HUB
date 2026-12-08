@@ -19,6 +19,33 @@ match it.
 | visible tabs | 12 | 5 — `Dashboard`, ` Warehouses Summury`, `Scarves Inventory`, `Creating New Item`, `Patch Temp.` |
 | role | **the authoritative source for the backfill** | where the application ran; reference for the old workflow |
 
+### Which one the running application points at — **the Test one**
+
+Found 2026-12-08, and worth stating plainly because every other document
+assumed otherwise. `/etc/worood-hub/api.env` on production carries
+
+```
+WAREHOUSE_SPREADSHEET_ID=1JmOjN6x…
+```
+
+the **Test** workbook. That is consistent with everything above — the
+application has only ever run against that copy — but it has three
+consequences:
+
+1. **`WAREHOUSE_READ_COMPARE` cannot be the cutover gate on this
+   deployment.** It compares PostgreSQL against the workbook the application
+   is pointed at, so it would compare the migrated Real-workbook data against
+   a different document. The comparison that carries evidence is
+   `compare-test-sheet.ts` pointed at the Real book; its result is in
+   `review/NAME-RESOLUTION-FIX.md` §7.
+2. **Every migration command must name the Real workbook explicitly.**
+   `backfill.js` takes the id from the environment and has no
+   `--spreadsheet=`. See BACKFILL_RUNBOOK.md, "What is already configured".
+3. **After the cutover it stops mattering.** At `WAREHOUSE_READS=postgres`
+   the sheet is no longer read; at `WAREHOUSE_WRITES=postgres` it is no
+   longer written. The Test workbook goes inert and the Real workbook stays
+   the read-only reference it is today.
+
 The Test book's "5 tabs" are its five *visible* ones. The other 33 are hidden,
 and 26 of them are tabs the **application created when it ran against that
 copy** — `Rolls Register`, `QC Batches`, `App Approvals`, `App Audit Log` and

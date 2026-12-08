@@ -52,9 +52,25 @@ That is all. No file to export, nothing to upload, no credentials to handle.
 ### What is already configured
 
 `WAREHOUSE_SA_KEY_B64` (the service account) and `DATABASE_URL` are in the
-API's environment. `WAREHOUSE_SPREADSHEET_ID` stays pointed at whatever the
-running application uses — `--spreadsheet=` overrides it for one run and
-changes nothing for anybody else.
+API's environment.
+
+**`WAREHOUSE_SPREADSHEET_ID` is not.** The value in
+`/etc/worood-hub/api.env` is `1JmOjN6x…`, the **Test** workbook the
+application has always run against. The workbook this migration reads is
+the **Real** one:
+
+```
+WAREHOUSE_SPREADSHEET_ID=1887QJM7Y-rDp5Mm26yvfZRy7UI-dyFtuRAG5mPO8rHQ
+```
+
+Every command below sets it explicitly, and so must any command you write.
+Sourcing `api.env` and trusting what comes out of it reads the wrong
+document — silently, because both workbooks have a `Scarves Inventory` tab
+of the same shape.
+
+`extract.ts` also takes `--spreadsheet=` for a single run. `backfill.js`
+does **not**: it has no such flag and takes the id from the environment, so
+on the orchestrator the environment variable is the only way to say it.
 
 ---
 
@@ -67,6 +83,11 @@ somebody's laptop:
 ```
 cd /srv/worood-hub/current/api
 set -a; . /etc/worood-hub/api.env; set +a
+
+# The workbook this migration reads. api.env names the Test copy; this is
+# the Real one, and it has to be said out loud or the extract reads the
+# wrong document.
+export WAREHOUSE_SPREADSHEET_ID=1887QJM7Y-rDp5Mm26yvfZRy7UI-dyFtuRAG5mPO8rHQ
 
 # 1. see exactly what would run. Touches nothing.
 node modules/warehouse/migration/backfill.js \
