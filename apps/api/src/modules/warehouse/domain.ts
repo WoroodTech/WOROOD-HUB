@@ -260,6 +260,20 @@ export const DOC_TYPES: Record<string, { label: string; prefix: string }> = {
      never seen and nobody could match to a paper. */
   HANDOVER: { label: 'Handover paper', prefix: 'W.R' },
   PATCH: { label: 'Patch sheet', prefix: 'R.O' },
+  /*
+   * The two operations that moved stock and had no paper.
+   *
+   * A transfer left one warehouse and arrived at another with nothing to
+   * carry and nothing for the receiving side to sign; a receiving booked a
+   * delivery in and left no document of its own. Both are numbered in their
+   * own series, like every other paper here, so a reprint is countable.
+   *
+   * `T.R` and `R.V` are new series rather than borrowings: a transfer
+   * paper numbered in the handover series (`W.R`) would collide with papers
+   * the sheet has been issuing for years.
+   */
+  TRANSFER: { label: 'Transfer paper', prefix: 'T.R' },
+  RECEIVING: { label: 'Receiving paper', prefix: 'R.V' },
 };
 
 /**

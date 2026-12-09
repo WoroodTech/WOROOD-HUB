@@ -18,13 +18,19 @@ import { Card } from '../components/Card';
 import { Icon } from '../components/Icon';
 import { SearchSelect } from '../components/Searchselect';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
-import { WarehouseFiles } from '../components/WarehouseFiles';
+import {
+  StagedFiles, WarehouseFiles, releaseStaged, sendFile,
+} from '../components/WarehouseFiles';
+import type { StagedFile } from '../components/WarehouseFiles';
 import { useAuth } from '../lib/auth';
+import { formatDate } from '../lib/format';
 
 function sheetDate(v: string | number | undefined): string {
   if (typeof v === 'number' && Number.isFinite(v)) {
-    return new Date(Date.UTC(1899, 11, 30) + v * 86_400_000)
-      .toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' });
+    /* A sheet serial is days since 30 December 1899. Formatted through the
+       one formatter, so a date off the sheet and a date out of the ledger
+       read the same. */
+    return formatDate(new Date(Date.UTC(1899, 11, 30) + v * 86_400_000).toISOString());
   }
   return String(v ?? '') || '—';
 }
@@ -224,10 +230,23 @@ function LogIssue({ onDone }: { onDone: () => void }) {
    * The issue's own id, once it exists.
    *
    * Photographs need something to belong to and there is nothing until the
-   * issue is logged, so the form saves first and then offers to attach. The
-   * issue is the thing that matters; a photograph can follow.
+   * issue is logged, so the form saves first and then sends them. The issue
+   * is the thing that matters; a photograph follows it.
    */
   const [loggedId, setLoggedId] = useState<string | null>(null);
+
+  /*
+   * The photographs, picked while filling the form in.
+   *
+   * Whoever opens a wrong parcel has the picture in their hand at that
+   * moment, not after the issue has been saved and the form has changed
+   * shape. They are held here and sent the instant there is an issue to
+   * hang them on, through the same three steps as any other attachment.
+   */
+  const [staged, setStaged] = useState<StagedFile[]>([]);
+
+  /* Named files that did not make it. The issue is still logged. */
+  const [unsent, setUnsent] = useState<string[]>([]);
   const [lookingUp, setLookingUp] = useState(false);
 
   /*
@@ -259,10 +278,38 @@ function LogIssue({ onDone }: { onDone: () => void }) {
     staleTime: 30 * 60_000,
   });
 
+  /*
+   * One press: log it, then attach what was picked.
+   *
+   * The issue is written first and is never held hostage to a photograph —
+   * a bucket that is down, a file the server refuses, a connection that
+   * drops partway all leave the issue logged and name what did not go up,
+   * ready to be attached again below. The alternative, failing the whole
+   * submission, would lose what somebody actually typed.
+   */
   const log = useMutation({
-    mutationFn: () => api<{ ok: boolean; id: string }>(
-      '/warehouse/returns', { method: 'POST', body: f }),
-    onSuccess: (res) => { setLoggedId(res.id); },
+    mutationFn: async () => {
+      const res = await api<{ ok: boolean; id: string }>(
+        '/warehouse/returns', { method: 'POST', body: f });
+
+      const failed: string[] = [];
+      for (const s of staged) {
+        try {
+          await sendFile('return-issue', res.id, s.file);
+        } catch (e: any) {
+          failed.push(`${s.file.name} — ${e?.message ?? 'it could not be uploaded'}`);
+        }
+      }
+      return { id: res.id, failed };
+    },
+    onSuccess: (res) => {
+      setLoggedId(res.id);
+      setUnsent(res.failed);
+      /* Sent or refused, they are no longer waiting; the saved list below
+         is now what the issue has. */
+      releaseStaged(staged);
+      setStaged([]);
+    },
   });
 
   const locations = places.data?.find((p) => p.code === f.warehouse)?.locations ?? [];
@@ -341,23 +388,39 @@ function LogIssue({ onDone }: { onDone: () => void }) {
       </div>
 
       {/*
-        * Photographs, once the issue exists.
+        * Photographs.
         *
         * This was a box asking for a Drive link, so the picture lived in
         * somebody's own Drive, was readable by anybody holding the link, and
         * broke when that person left — on a return dispute, which is exactly
         * when it matters.
+        *
+        * Before the issue exists they are only chosen; afterwards the saved
+        * list takes over, so more can be added and any of them taken off.
         */}
       {loggedId ? (
         <>
           <p className="notice" role="status">
             <Icon name="check" size={16} /> Logged as{' '}
-            <strong className="mono">{loggedId}</strong>. Attach photographs
-            now, or close this and add them from the issue.
+            <strong className="mono">{loggedId}</strong>.
+            {unsent.length ? ' ' : ' Attach more photographs now, or close '
+              + 'this and add them from the issue.'}
           </p>
+          {unsent.length ? (
+            <p className="notice notice--warn">
+              The issue is logged, but{' '}
+              {unsent.length === 1 ? 'one photograph' : `${unsent.length} photographs`}
+              {' '}did not go up: {unsent.join('; ')}. Attach{' '}
+              {unsent.length === 1 ? 'it' : 'them'} again below.
+            </p>
+          ) : null}
           <WarehouseFiles kind="return-issue" subjectId={loggedId} />
         </>
-      ) : null}
+      ) : (
+        <StagedFiles files={staged} onChange={setStaged}
+                     disabled={log.isPending}
+                     hint="attached as soon as the issue is logged" />
+      )}
 
       {log.isError ? (
         <p className="notice notice--warn">{(log.error as Error)?.message}</p>
@@ -374,7 +437,9 @@ function LogIssue({ onDone }: { onDone: () => void }) {
           <button type="button" className="notebtn"
                   disabled={log.isPending || !f.order.trim() || !f.warehouse}
                   onClick={() => log.mutate()}>
-            {log.isPending ? 'Saving…' : 'Log it'}
+            {log.isPending
+              ? (staged.length ? 'Saving and attaching…' : 'Saving…')
+              : 'Log it'}
           </button>
         )}
       </div>

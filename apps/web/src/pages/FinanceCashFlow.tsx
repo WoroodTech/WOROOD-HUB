@@ -20,6 +20,7 @@ import { qk } from '../lib/keys';
 import { Card } from '../components/Card';
 import { ErrorState, LoadingState } from '../components/States';
 import { Icon } from '../components/Icon';
+import { formatMonth } from '../lib/format';
 
 const isArabic = () => (document.documentElement.lang || 'en').startsWith('ar');
 
@@ -38,10 +39,9 @@ const shiftMonth = (month: string, by: number) => {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
 };
 
+/* `2026/12`, in the same order as every other date in the portal. */
 const monthLabel = (month: string) =>
-  new Intl.DateTimeFormat(isArabic() ? 'ar-EG' : 'en-GB',
-    { month: 'long', year: 'numeric', timeZone: 'UTC' })
-    .format(new Date(`${month}-01T12:00:00Z`));
+  formatMonth(`${month}-01T12:00:00Z`);
 
 export function FinanceCashFlow() {
   const [month, setMonth] = useState(thisMonth);

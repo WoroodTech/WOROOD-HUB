@@ -73,8 +73,20 @@ const CUSTOMER_FIELDS = `
   customer { id displayName email phone numberOfOrders createdAt }
 `;
 
+/*
+ * The same line-item columns the paged path asks for.
+ *
+ * Two selections, one mirror: an order written by the bulk export and one
+ * written by reconciliation must arrive with the same columns, or a column
+ * is populated or empty depending on which path happened to touch the order
+ * last. unfulfilledQuantity was added to the paged selection and missing
+ * here, which would have left every order whose last write came from a bulk
+ * run with no fulfilment figure -- and a NULL there means "not synced", so
+ * those orders would have been refused at the patch screen by name with
+ * nothing to show for a sync that had just run.
+ */
 const LINE_ITEM_FIELDS = `
-  id title sku quantity currentQuantity
+  id title sku quantity currentQuantity unfulfilledQuantity
   product { id } variant { id title }
   originalTotalSet   { shopMoney { amount } }
   discountedTotalSet { shopMoney { amount } }

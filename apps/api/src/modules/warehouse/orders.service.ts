@@ -15,7 +15,7 @@
 import {
   BadRequestException, Injectable, Logger, NotFoundException,
 } from '@nestjs/common';
-import { query } from '../../common/db';
+import { one, query } from '../../common/db';
 import { Principal } from '../../common/auth';
 import { AuditService } from '../../core/core.module';
 import { WarehouseReader } from './read/warehouse-reader';
@@ -23,11 +23,146 @@ import { WarehouseTxWriter } from './write/warehouse-writers';
 import { orderNumber } from './domain';
 import {
   CatalogueEntry, UnresolvedSet, bySku, expandSets, isSetSku,
-  resolveShopifyLine,
 } from './write/set-expansion';
+import {
+  MatchCandidate, MatchOutcome, buildMatchSources, matchShopifyLine,
+} from './write/clothing-match';
 
 /** Everything sold leaves from here. */
 export const SELLING_WAREHOUSE = 'WH-02';
+
+/**
+ * An order pulled back in Shopify is not stock that left the building.
+ *
+ * Asked separately from the quantities below, because a cancelled order can
+ * still read `FULFILLED` from before it was pulled back — the status is the
+ * last thing that happened to the shipment, not to the order.
+ */
+export function assertNotCancelled(order: {
+  name: string; cancelled_at?: Date | string | null;
+}) {
+  if (order.cancelled_at) {
+    throw new BadRequestException(
+      `${order.name} was cancelled in Shopify, so nothing on it can be `
+      + 'booked out of the warehouse.');
+  }
+}
+
+/** One line of the Shopify mirror, as the three columns that decide it. */
+export interface MirrorLine {
+  title: string;
+  /** The listing's second field, where it has one. */
+  variant_title?: string | null;
+  sku?: string | null;
+  /** `LineItem.quantity` — ordered, INCLUDING refunded and removed units. */
+  quantity: number;
+  /** `LineItem.currentQuantity` — ordered, EXCLUDING them. */
+  current_quantity: number;
+  /** `LineItem.unfulfilledQuantity` — units not yet shipped. Null = unknown. */
+  unfulfilled_quantity: number | null;
+  /** `discountedTotalSet.shopMoney` — the whole line, covering `quantity`. */
+  discounted_total: unknown;
+}
+
+/** What may actually be booked off a line, and what it is worth. */
+export interface PostableLine {
+  title: string;
+  /** The listing's second field — "Beige" against "Linen Shirt". */
+  variantTitle: string | null;
+  sku: string | null;
+  /** The shipped units — never what was ordered. */
+  quantity: number;
+  /** Those units' share of the line's value. */
+  value: number;
+  /** The price of one piece. */
+  unitPrice: number;
+}
+
+/**
+ * The units of each line that have actually shipped, and their value.
+ *
+ * Per line and per quantity, which is the only honest reading. An order is
+ * `PARTIALLY_FULFILLED` when some of it has gone and some has not, and the
+ * order's own status cannot say which — so taking the order whole books
+ * stock off the shelf for pieces still standing on it, and refusing it whole
+ * strands a shipment nobody can book. Shopify answers this per line and this
+ * is that answer:
+ *
+ *     shipped = currentQuantity - unfulfilledQuantity
+ *
+ * `currentQuantity` has already had the refunded and removed units taken out
+ * of it, so a cancelled, refunded or restocked quantity can never reach the
+ * subtraction. Floored at nought because the two figures are read in one
+ * row but written by Shopify at different moments.
+ *
+ * The value is allocated in proportion, from the one figure that is
+ * divisible: `discountedTotalSet` is the whole line and covers `quantity`
+ * units — refunded and removed ones included — so the price of one piece is
+ * that total over `quantity`, and the shipped part is that price times the
+ * shipped units. Dividing by `currentQuantity` instead would inflate the
+ * price of every refunded line.
+ *
+ * **A line whose figure is unknown is refused, never assumed.** NULL means
+ * the sync has not read that line since it learned to ask. Reading it as
+ * nought-unfulfilled would post the whole of every unshipped order, and
+ * reading it as all-unfulfilled would silently drop real shipments. Both are
+ * worse than saying so.
+ */
+export function postableLines(
+  orderName: string, rows: MirrorLine[],
+): PostableLine[] {
+  const out: PostableLine[] = [];
+  const unknown: string[] = [];
+
+  for (const r of rows) {
+    const current = Number(r.current_quantity) || 0;
+    const ordered = Number(r.quantity) || 0;
+
+    if (r.unfulfilled_quantity === null || r.unfulfilled_quantity === undefined) {
+      /* Only worth complaining about where there is something to lose: a
+         line already cancelled down to nothing is not postable either way. */
+      if (current > 0) unknown.push(r.title);
+      continue;
+    }
+
+    const shipped = Math.max(0, current - Number(r.unfulfilled_quantity));
+    if (shipped <= 0) continue;
+
+    const price = unitPrice(r.discounted_total, ordered);
+    const value = Math.round(price * shipped * 100) / 100;
+    if (value <= 0) continue;
+
+    out.push({
+      title: r.title, variantTitle: r.variant_title ?? null,
+      sku: r.sku ?? null,
+      quantity: shipped, value, unitPrice: price,
+    });
+  }
+
+  if (unknown.length) {
+    throw new BadRequestException(
+      `${orderName} cannot be booked yet: Shopify has not told us how much `
+      + `of ${unknown.length === 1 ? `"${unknown[0]}"` : `${unknown.length} of its lines`} `
+      + 'has shipped. The order needs to be synced again before its stock '
+      + 'can be taken off the shelf. Nothing was posted.');
+  }
+  return out;
+}
+
+/**
+ * The price of one piece, from the figure Shopify actually gives.
+ *
+ * `discounted_total` is the **line total** — `discountedTotalSet.shopMoney`,
+ * the whole line after its discounts — and `original_total` is the same
+ * before them. Neither is a unit price, and reading either as one overstates
+ * every line of more than one piece. Divided here, once, so nothing
+ * downstream has to know which of the two it was handed.
+ */
+export function unitPrice(lineTotal: unknown, quantity: number): number {
+  const total = Number(lineTotal);
+  if (!Number.isFinite(total) || !quantity) return 0;
+  return Math.round((total / quantity) * 100) / 100;
+}
 
 export interface OrderLine {
   item: string;
@@ -53,6 +188,15 @@ export interface OrderLine {
    * real, so `known` is true, and it still must not be booked.
    */
   problem?: string;
+  /**
+   * The catalogue items this line could be, when it could be more than one.
+   *
+   * Never chosen between here. The screen asks, somebody answers, and the
+   * answer is saved as an alias — see `write/clothing-match.ts`.
+   */
+  candidates?: MatchCandidate[];
+  /** The Shopify code a confirmed answer would be saved against. */
+  shopifySku?: string;
 }
 
 export interface PatchOrder {
@@ -89,6 +233,84 @@ export class WarehouseOrdersService {
   ) {}
 
   /**
+   * Confirm which catalogue item a Shopify code means.
+   *
+   * The answer to the question an ambiguous line asks. Saved as one more
+   * string the item is known by, in the table that already holds every
+   * string it has ever been known by — not as a merge, and not as a change
+   * to the item's own canonical SKU. An alias says *this code names that
+   * item*; a merge would say *these two products were always the same*,
+   * which is a claim about the catalogue that an order line is no evidence
+   * for, and which this refuses to make however it is asked.
+   *
+   * A code that already names something is never re-pointed. Taking
+   * `AB-12` off one item and giving it to another silently rewrites what
+   * every past order on that code meant, so it is refused and named.
+   */
+  async confirmMatch(p: Principal, dto: { sku?: string; item?: string }) {
+    const sku = String(dto?.sku ?? '').trim();
+    const name = String(dto?.item ?? '').trim();
+
+    if (!sku) {
+      throw new BadRequestException(
+        'That line carries no Shopify code, so there is nothing to save it '
+        + 'against. The item has to be created in the catalogue instead.');
+    }
+    if (!name) throw new BadRequestException('Choose which item it is.');
+
+    const item = await one<any>(
+      `SELECT id, name, COALESCE(sku, '') AS sku
+         FROM cat_items
+        WHERE lower(btrim(regexp_replace(name, '\s+', ' ', 'g')))
+              = lower(btrim(regexp_replace($1, '\s+', ' ', 'g')))
+          AND merged_into IS NULL AND excluded_at IS NULL`, [name]);
+    if (!item) {
+      throw new BadRequestException(`"${name}" is not an item in the catalogue.`);
+    }
+
+    /* Both places a code can already live: an item's own SKU, and the
+       aliases. Either one makes this somebody else's code. */
+    const held = await one<any>(
+      `SELECT i.id, i.name, true AS canonical
+         FROM cat_items i
+        WHERE upper(btrim(i.sku)) = upper(btrim($1))
+          AND i.merged_into IS NULL
+        UNION ALL
+       SELECT i.id, i.name, s.is_canonical
+         FROM cat_item_skus s JOIN cat_items i ON i.id = s.item_id
+        WHERE upper(btrim(s.sku)) = upper(btrim($1))
+        LIMIT 1`, [sku]);
+
+    if (held) {
+      if (String(held.id) === String(item.id)) {
+        /* Already saved. Said as done rather than refused: pressing the
+           button twice is not a mistake worth an error. */
+        return { ok: true, already: true, item: item.name, sku };
+      }
+      throw new BadRequestException(
+        `"${sku}" is already the code for "${held.name}". Two products cannot `
+        + 'share one code, and this will not take it off one to give it to '
+        + 'the other. Nothing was changed.');
+    }
+
+    await query(
+      `INSERT INTO cat_item_skus (item_id, sku, is_canonical, source_file)
+       VALUES ($1, $2, false, 'shopify-match')`, [item.id, sku]);
+
+    await this.audit?.write({
+      actorId: p.id, moduleKey: 'warehouse', action: 'warehouse.orders.match',
+      entityType: 'catalogue_item', entityId: String(item.id),
+      payload: { sku, item: item.name },
+    });
+
+    this.log.log(JSON.stringify({
+      evt: 'warehouse.orders.match.confirmed', sku, item: item.name,
+    }));
+
+    return { ok: true, already: false, item: item.name, sku };
+  }
+
+  /**
    * The next patch number.
    *
    * The highest in the ledger plus one. Read fresh every time rather than
@@ -121,7 +343,7 @@ export class WarehouseOrdersService {
        `domain` column that does not exist on `sd_shops` — nothing read it,
        and every lookup failed on the join rather than on anything real. */
     const orders = await query<any>(
-      `SELECT o.id, o.name, o.currency_code
+      `SELECT o.id, o.name, o.currency_code, o.fulfillment_status, o.cancelled_at
          FROM sd_orders o
         WHERE o.name = $1 OR o.name = $2
         ORDER BY o.shopify_created_at DESC
@@ -135,15 +357,45 @@ export class WarehouseOrdersService {
 
     const order = orders[0];
 
-    const lines = await query<any>(
-      `SELECT title, sku, COALESCE(current_quantity, quantity) AS qty
+    assertNotCancelled(order);
+
+    /*
+     * Every live line, with what shipped worked out from it.
+     *
+     * `current_quantity > 0` keeps out the lines Shopify left behind at nought
+     * when they were cancelled, refunded or edited away — it leaves the row in
+     * place rather than deleting it, and 18,643 of the mirror's lines are
+     * exactly that. The column is NOT NULL, so the
+     * `COALESCE(current_quantity, quantity)` that used to stand here never
+     * once fell through; it only read as though it might.
+     *
+     * The rest — how much of the line shipped, and what that part is worth —
+     * is `postableLines`, which is where the arithmetic and its reasons live.
+     */
+    const mirror = await query<any>(
+      `SELECT title, variant_title, sku,
+              quantity, current_quantity, unfulfilled_quantity,
+              discounted_total, original_total
          FROM sd_order_line_items
         WHERE order_id = $1
+          AND current_quantity > 0
         ORDER BY title`, [order.id]);
+
+    const postable = postableLines(order.name, mirror);
+
+    /* Shaped as the rest of this method has always expected: a title, a
+       quantity and a SKU to resolve against the catalogue. The quantity is
+       now the shipped part of the line rather than the whole of it. */
+    const lines = postable.map((l) => ({
+      title: l.title, variantTitle: l.variantTitle, sku: l.sku,
+      qty: l.quantity, value: l.value, unitPrice: l.unitPrice,
+    }));
 
     if (!lines.length) {
       throw new BadRequestException(
-        `${order.name} has no line items — nothing to book against a patch.`);
+        `${order.name} has nothing to book yet — nothing on it has shipped, `
+        + 'or every line is cancelled, refunded or of no value. Nothing was '
+        + 'added to the patch.');
     }
 
     /*
@@ -167,68 +419,23 @@ export class WarehouseOrdersService {
         + `${e?.message ?? 'no reason given'}`);
     }
 
-    const byName = new Map(
-      items.map((i) => [loose(i.name), i.name]));
-
     /*
-     * Shopify and the sheet do not share a code.
+     * Shopify and the catalogue do not share a code.
      *
-     * An item in the sheet is `<colour> <kind> <material>`, built from three
-     * cells — "Scarlet Rouge Printed Cotton". Shopify's own title for the
-     * same thing is written by whoever listed it — "Scarlet Rouge Modal
-     * Scarf" — and its SKU is not the sheet's item code. An exact match on
-     * the full name therefore fails for almost everything, which is why a
-     * patch of real orders came back as five items nobody could find.
+     * A scarf does: `WGS-210007` on both sides, which is a map lookup.
+     * Clothing does not — those items came over with an Item Code and no
+     * SKU of their own, while the Shopify variant carries whatever string
+     * whoever listed it typed. And a catalogue name is
+     * `<colour> <kind> <material>` built from three cells, where Shopify's
+     * title for the same thing is written by whoever listed it.
      *
-     * So the colour is matched instead: the leading words up to the kind,
-     * which is the part both names agree on.
-     *
-     * Where that leaves a choice — "Deep Maroon" is the colour of both a
-     * Plain Cotton and a Printed Cotton — nothing is matched at all. Picking
-     * one would take the stock off whichever happened to sort first, and a
-     * patch is what moves the inventory: a wrong guess here is pieces
-     * missing from a shelf nobody will reconcile for weeks. Unmatched says
-     * so on the screen and can be fixed in a moment; silently wrong cannot.
+     * Every way of recognising a line now lives in `write/clothing-match.ts`
+     * — the SKU, a confirmed alias, the Item Code, the exact name, and the
+     * colour prefix that has always run — in that order, each exact, and
+     * none of them choosing between two possible answers. See the note at
+     * the top of that file for why ambiguity is asked about rather than
+     * resolved.
      */
-    const byPrefix = new Map<string, string[]>();
-    for (const i of items) {
-      const words = loose(i.name).split(' ');
-      /*
-       * One and two words: the colour is sometimes one and sometimes two —
-       * "Pink Plain Cotton" against "Chocolate cocoa Plain Cotton" — and it
-       * is the colour alone that a Shopify title shares, since the words
-       * after it are that listing's own ("Modal Scarf", not "Plain Cotton").
-       */
-      for (const n of [1, 2]) {
-        if (words.length < n) continue;
-        const key = words.slice(0, n).join(' ');
-        const at = byPrefix.get(key) ?? [];
-        if (!at.includes(i.name)) at.push(i.name);
-        byPrefix.set(key, at);
-      }
-    }
-
-    /** The sheet's name for a Shopify title, where there is exactly one. */
-    const match = (title: string): string | null => {
-      const exact = byName.get(loose(title));
-      if (exact) return exact;
-
-      const words = loose(title).split(' ');
-      /* A bare colour is not a product. "Pink" on its own would match the
-         one pink item in the sheet and quietly take its stock, so a title
-         has to carry at least what it is as well. */
-      if (words.length < 2) return null;
-
-      /* Longest first: "chocolate cocoa" names one item where "chocolate"
-         alone might name several. */
-      for (const n of [2, 1]) {
-        if (words.length < n) continue;
-        const found = byPrefix.get(words.slice(0, n).join(' '));
-        /* Exactly one, or none: see above. */
-        if (found?.length === 1) return found[0];
-      }
-      return null;
-    };
 
     const onHand = new Map<string, number>();
     for (const b of balances) {
@@ -259,19 +466,50 @@ export class WarehouseOrdersService {
      * is the better question and what it keeps out.
      */
     const catalogue = bySku(items as CatalogueEntry[]);
-    const byItemName = new Map(items.map((i) => [loose(i.name), i]));
 
-    /** The existing colour-prefix matcher, as a catalogue lookup. */
-    const matchToCatalogue = (title: string): CatalogueEntry | null => {
-      const matched = match(title);
-      return matched
-        ? (byItemName.get(loose(matched)) as CatalogueEntry) ?? null : null;
-    };
+    /*
+     * What has already been confirmed.
+     *
+     * `cat_item_skus` is the table that holds every string an item has ever
+     * been known by, and a Shopify code somebody has confirmed is one more
+     * of those. Read here rather than carried on the catalogue row because
+     * an item has one canonical SKU and any number of aliases.
+     */
+    const aliasRows = await query<any>(
+      `SELECT s.sku, i.name
+         FROM cat_item_skus s
+         JOIN cat_items i ON i.id = s.item_id
+        WHERE s.is_canonical = false
+          AND i.merged_into IS NULL AND i.excluded_at IS NULL`);
+
+    const sources = buildMatchSources(
+      items.map((i) => ({
+        sku: String((i as any).sku ?? ''),
+        code: String((i as any).code ?? ''),
+        name: i.name,
+      })),
+      aliasRows.map((r) => ({ sku: String(r.sku), name: String(r.name) })));
+
+    /*
+     * What each Shopify line resolved to, kept against its title.
+     *
+     * A line that resolved to nothing keeps its Shopify title all the way
+     * to the screen, so the title is what ties the answer back to the
+     * question the screen has to ask about it.
+     */
+    const outcomes = new Map<string, MatchOutcome & { sku: string }>();
+    for (const l of lines) {
+      const out = matchShopifyLine({
+        sku: l.sku, title: l.title, variantTitle: (l as any).variantTitle,
+      }, sources);
+      outcomes.set(loose(String(l.title ?? '')),
+        { ...out, sku: String(l.sku ?? '').trim() });
+    }
 
     const expansion = expandSets(lines.map((l) => ({
       title: String(l.title ?? ''),
       quantity: Number(l.qty) || 0,
-      resolved: resolveShopifyLine(l, catalogue, matchToCatalogue),
+      resolved: outcomes.get(loose(String(l.title ?? '')))?.item ?? null,
     })), catalogue);
 
     if (expansion.unresolved.length) {
@@ -286,14 +524,25 @@ export class WarehouseOrdersService {
       found: true,
       reference: order.name,
       scope,
-      lines: expansion.lines.map((l) => ({
-        item: l.item,
-        quantity: l.quantity,
-        onHand: l.known ? (onHand.get(loose(l.item)) ?? 0) : 0,
-        known: l.known && !l.problem,
-        ...(l.fromSet ? { fromSet: l.fromSet } : {}),
-        ...(l.problem ? { problem: l.problem } : {}),
-      })),
+      lines: expansion.lines.map((l) => {
+        /* Only an unmatched line has a question attached: a line that
+           resolved has nothing to ask about. */
+        const asked = l.known ? undefined : outcomes.get(loose(l.item));
+        return {
+          item: l.item,
+          quantity: l.quantity,
+          onHand: l.known ? (onHand.get(loose(l.item)) ?? 0) : 0,
+          known: l.known && !l.problem,
+          ...(l.fromSet ? { fromSet: l.fromSet } : {}),
+          ...(l.problem ? { problem: l.problem } : {}),
+          ...(asked?.candidates.length
+            ? { candidates: asked.candidates } : {}),
+          /* The string a confirmation would be saved against. Absent when
+             Shopify carried none, in which case there is nothing to alias
+             and the catalogue needs the item itself. */
+          ...(asked?.sku ? { shopifySku: asked.sku } : {}),
+        };
+      }),
       ...(expansion.unresolved.length
         ? { unresolvedSets: expansion.unresolved } : {}),
     };
@@ -320,6 +569,52 @@ export class WarehouseOrdersService {
         throw new BadRequestException(`${o.reference} is on this patch twice.`);
       }
       seen.add(key);
+    }
+
+    /*
+     * Nor unfulfilled, cancelled or unknown to Shopify.
+     *
+     * The lookup already refuses these, but the lookup is a screen and this
+     * is the door. A patch can be saved and re-sent, a line can be typed by
+     * hand, and an order can be refunded between the two — so the rule is
+     * asked again here, against the mirror, with nothing posted if any
+     * order on the patch fails it.
+     */
+    for (const o of orders) {
+      /*
+       * Worked out again from the mirror, by the same method the screen
+       * used, and the patch is checked against the answer.
+       *
+       * `lookup` rather than a second copy of the rule: a patch can be
+       * saved and re-sent, a line can be typed by hand, and an order can be
+       * refunded or part-shipped between loading and posting. Asking the
+       * same function again is the only way the door and the screen cannot
+       * drift apart — and it is the door that matters.
+       */
+      const live = await this.lookup(o.reference);
+
+      const allowed = new Map<string, number>();
+      for (const l of live.lines) {
+        if (!l.known) continue;
+        allowed.set(loose(l.item), (allowed.get(loose(l.item)) ?? 0) + l.quantity);
+      }
+
+      for (const l of o.lines ?? []) {
+        const want = Number(l?.quantity);
+        const may = allowed.get(loose(String(l?.item ?? ''))) ?? 0;
+        if (may <= 0) {
+          throw new BadRequestException(
+            `${o.reference}: "${l?.item}" is not a shipped line on that `
+            + 'order. Only what Shopify has fulfilled can be booked out of '
+            + 'the warehouse. Nothing on this patch was posted.');
+        }
+        if (want > may) {
+          throw new BadRequestException(
+            `${o.reference}: only ${may} of "${l?.item}" ${may === 1 ? 'has' : 'have'} `
+            + `shipped, and ${want} ${want === 1 ? 'was' : 'were'} on the patch. `
+            + 'The rest is still in the building. Nothing was posted.');
+        }
+      }
     }
 
     /* Nor already in the ledger from an earlier patch. */

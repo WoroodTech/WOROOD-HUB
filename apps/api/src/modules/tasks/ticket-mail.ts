@@ -33,7 +33,10 @@ const TZ = 'Africa/Cairo';
 const date = (v: Date | string | null) => {
   if (!v) return null;
   const d = DateTime.fromJSDate(new Date(v)).setZone(TZ);
-  return d.isValid ? d.toFormat('cccc d LLLL, HH:mm') : null;
+  /* The portal's one date and time. An email is read beside the screen
+     that sent it, and the two should not disagree about what a date looks
+     like. */
+  return d.isValid ? d.toFormat('yyyy/LL/dd HH:mm:ss') : null;
 };
 
 /** The status as a person says it, not as the column stores it. */

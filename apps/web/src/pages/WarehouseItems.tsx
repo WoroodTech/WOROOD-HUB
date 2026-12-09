@@ -23,6 +23,7 @@ import { SearchSelect } from '../components/Searchselect';
 import { ErrorState, EmptyState, LoadingState } from '../components/States';
 import { WarehousePatchLog } from './WarehouseReturns';
 import { WarehouseApprovals } from './WarehouseApprovals';
+import { formatDate } from '../lib/format';
 
 /* ===================================================== item card ======== */
 
@@ -485,9 +486,7 @@ export function WarehouseNewItem() {
 function ledgerDate(v: string | number): string {
   if (typeof v === 'number' && Number.isFinite(v)) {
     const ms = Date.UTC(1899, 11, 30) + v * 86_400_000;
-    return new Date(ms).toLocaleDateString(undefined, {
-      day: '2-digit', month: 'short', year: 'numeric',
-    });
+    return formatDate(new Date(ms).toISOString());
   }
   return String(v ?? '');
 }

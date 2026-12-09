@@ -40,7 +40,7 @@ const when = (m: MeetingMailInput) => {
     /* The date spelled out and the zone named. An email is read in a mail
        client that knows nothing about the shop's timezone, and "10:20" with no
        zone is a guess for anyone travelling. */
-    long: `${s.toFormat('cccc d LLLL yyyy')}, ${s.toFormat('HH:mm')}–${e.toFormat('HH:mm')}`,
+    long: `${s.toFormat('yyyy/LL/dd')} ${s.toFormat('HH:mm:ss')}–${e.toFormat('HH:mm:ss')}`,
     zone: s.toFormat('ZZZZ'),
     length,
   };

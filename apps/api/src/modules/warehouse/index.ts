@@ -317,6 +317,36 @@ export class WarehouseController {
     return this.dashboard.itemsBehind(band === 'out' ? 'out' : 'low');
   }
 
+  /**
+   * Which catalogue item a Shopify code means.
+   *
+   * Answering the question an ambiguous order line asks. The permission is
+   * the one for posting a patch: whoever books the stock out is who knows
+   * which item was in the parcel, and the answer only ever adds a name the
+   * catalogue already had an item for.
+   */
+  @Post('orders/match')
+  @Permissions(WAREHOUSE_PERMISSIONS.TX_WRITE)
+  confirmMatch(
+    @CurrentUser() p: Principal,
+    @Body() dto: { sku?: string; item?: string },
+  ) {
+    return this.orders.confirmMatch(p, dto);
+  }
+
+  /**
+   * The paper for one saved transfer or receiving.
+   *
+   * Read from the ledger by the number on it, or by the operation's key.
+   * Whoever may see warehouse stock may print what was moved; posting it is
+   * the permission that was already required to create it.
+   */
+  @Get('operations/paper')
+  @Permissions(WAREHOUSE_PERMISSIONS.STOCK_VIEW)
+  operationPaper(@Query('ref') ref?: string) {
+    return this.docs.operationPaper(String(ref ?? ''));
+  }
+
   /* ------------------------------------------------------ attachments -- */
 
   /**

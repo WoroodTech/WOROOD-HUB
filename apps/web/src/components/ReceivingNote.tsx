@@ -17,6 +17,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import type { WarehouseBatch } from '../contract';
 import { api } from '../lib/api';
 import { LoadingState, ErrorState } from './States';
+import { formatDate, formatDateTime } from '../lib/format';
 
 interface Job {
   operationOrder: string;
@@ -25,12 +26,11 @@ interface Job {
   expectedUnits: number;
 }
 
-/** Day/month/year, whichever shape the sheet gave us. */
+/** The portal's one date, whichever shape the sheet gave us. */
 function day(value: string | number): string {
   if (typeof value === 'number' && Number.isFinite(value)) {
     const d = new Date(Date.UTC(1899, 11, 30) + value * 86_400_000);
-    return d.toLocaleDateString('en-GB',
-      { day: 'numeric', month: 'short', year: '2-digit' });
+    return formatDate(d.toISOString());
   }
   return String(value ?? '').trim() || '—';
 }
@@ -266,7 +266,7 @@ export function ReceivingNote({ job, batch, onClose }: {
               </footer>
 
               <p className="muted docpaper__foot">
-                {serial} · {new Date().toLocaleString('en-GB')}
+                {serial} · {formatDateTime(new Date().toISOString())}
                 {/* On the paper itself, because that is where somebody
                     holding a second copy would look. */}
                 {register.data && register.data.prints > 1

@@ -412,13 +412,12 @@ const dayName = (isoDate: string) =>
   new Intl.DateTimeFormat('en-GB', { weekday: 'short', timeZone: 'UTC' })
     .format(new Date(`${isoDate}T12:00:00Z`));
 
+/* The week this calendar is showing, in the portal's one date shape.
+   Both ends spelled out: "2026/12/07 – 2026/12/13" cannot be read as
+   anything but the week it is, where "7–13 Dec" needed the reader to supply
+   the year and the order. */
 function formatRange(from: string, to: string): string {
-  const f = new Date(`${from}T12:00:00Z`), t = new Date(`${to}T12:00:00Z`);
-  const month = (d: Date) => new Intl.DateTimeFormat('en-GB', { month: 'short', timeZone: 'UTC' }).format(d);
-  const sameMonth = month(f) === month(t);
-  return sameMonth
-    ? `${f.getUTCDate()}–${t.getUTCDate()} ${month(t)}`
-    : `${f.getUTCDate()} ${month(f)} – ${t.getUTCDate()} ${month(t)}`;
+  return `${from.replace(/-/g, '/')} – ${to.replace(/-/g, '/')}`;
 }
 
 /** "Africa/Cairo" reads as "Cairo" in a header; the full name belongs in a title. */

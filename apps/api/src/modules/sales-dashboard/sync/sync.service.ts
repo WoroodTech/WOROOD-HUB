@@ -357,8 +357,9 @@ export class SyncService {
             seen.push(li.id);
             await c.query(
               `INSERT INTO sd_order_line_items (order_id, shopify_gid, product_gid, variant_gid,
-                  title, variant_title, sku, quantity, current_quantity, original_total, discounted_total)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+                  title, variant_title, sku, quantity, current_quantity, original_total, discounted_total,
+                  unfulfilled_quantity)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
                ON CONFLICT (shopify_gid) DO UPDATE SET
                  -- Corrected and pruned, not merely inserted. DO NOTHING froze
                  -- an edited line at its original figures and left a removed
@@ -372,11 +373,21 @@ export class SyncService {
                  discounted_total = EXCLUDED.discounted_total,
                  product_gid = EXCLUDED.product_gid, variant_gid = EXCLUDED.variant_gid,
                  sku = EXCLUDED.sku,
+                 -- Left alone when the read did not carry it, so a path that
+                 -- does not ask for the field cannot blank a figure a path
+                 -- that does has already written. NULL stays NULL until a
+                 -- real answer arrives; it means "not known", never "none
+                 -- outstanding".
+                 unfulfilled_quantity =
+                   COALESCE(EXCLUDED.unfulfilled_quantity,
+                            sd_order_line_items.unfulfilled_quantity),
                  title = EXCLUDED.title, variant_title = EXCLUDED.variant_title`,
               [row.id, li.id, li.product?.id ?? null, li.variant?.id ?? null,
                li.title, li.variant?.title ?? null, li.sku ?? null,
                li.quantity ?? 0, li.currentQuantity ?? li.quantity ?? 0,
-               shopMoney(li.originalTotalSet), shopMoney(li.discountedTotalSet)]);
+               shopMoney(li.originalTotalSet), shopMoney(li.discountedTotalSet),
+               typeof li.unfulfilledQuantity === 'number'
+                 ? li.unfulfilledQuantity : null]);
           }
           // Anything on the order here that Shopify no longer lists was removed.
           if (prunable) {
@@ -1043,6 +1054,14 @@ export class SyncService {
                    pageInfo { hasNextPage }
                    nodes {
                    id title sku quantity currentQuantity
+                   # Units not yet shipped, which is the only per-line
+                   # fulfilment figure Shopify's GraphQL offers: the
+                   # fulfillmentStatus field on LineItem is deprecated and
+                   # names no replacement. The warehouse books stock out when
+                   # it leaves the building, so it needs this rather than the
+                   # order's displayFulfillmentStatus -- that cannot say
+                   # two of three pieces shipped.
+                   unfulfilledQuantity
                    product { id } variant { id title }
                    originalTotalSet   { shopMoney { amount } }
                    discountedTotalSet { shopMoney { amount } }

@@ -53,7 +53,8 @@ import type { WarehouseOrdersService } from '../orders.service';
 
 export const WAREHOUSE_DOCUMENTS = 'WAREHOUSE_DOCUMENTS';
 export type WarehouseDocumentsPort = Pick<WarehouseDocumentsPgService,
-  'documents' | 'handovers' | 'labels' | 'recordPrint' | 'reserve'>;
+  'documents' | 'handovers' | 'labels' | 'operationPaper' | 'recordPrint'
+  | 'reserve'>;
 
 /* ========================================================= approvals === */
 
@@ -124,7 +125,7 @@ export type WarehouseItemsPort = Pick<WarehouseItemsPgService,
 
 export const WAREHOUSE_ORDERS = 'WAREHOUSE_ORDERS';
 export type WarehouseOrdersPort = Pick<WarehouseOrdersService,
-  'lookup' | 'nextPatch' | 'postPatch' | 'template'>;
+  'confirmMatch' | 'lookup' | 'nextPatch' | 'postPatch' | 'template'>;
 
 /* ========================================================== orphans ==== */
 

@@ -745,7 +745,8 @@ export class ReservationsService {
     const zone = room.location.timezone;
     const start = DateTime.fromISO(r.startsAt).setZone(zone);
     const end = DateTime.fromISO(r.endsAt).setZone(zone);
-    return `${start.toFormat('ccc d LLL, HH:mm')}–${end.toFormat('HH:mm')} in ${room.name}`;
+    return `${start.toFormat('yyyy/LL/dd HH:mm:ss')}–${end.toFormat('HH:mm:ss')} `
+      + `in ${room.name}`;
   }
 
   /**
