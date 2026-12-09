@@ -134,7 +134,7 @@ async function at(code: string, wh: string, loc: string | null) {
 const total = async () => Number((await one<any>(
   `SELECT COALESCE(SUM(qty), 0) AS q FROM wh_balances`))!.q);
 const openings = async () => Number((await one<any>(
-  `SELECT count(*) AS n FROM wh_movements WHERE kind = 'Open Balance'`))!.n);
+  `SELECT count(*) AS n FROM wh_movements WHERE is_opening_position`))!.n);
 
 async function fixtures() {
   await query(`DELETE FROM wh_balances`);
@@ -611,8 +611,27 @@ async function run() {
        FROM wh_warehouses w
        JOIN wh_locations l ON l.warehouse_id = w.id AND l.name = 'Local'
       WHERE w.code = 'WH-02'`, [t01]);
+  /*
+   * And one the warehouse itself posted as `Open Balance`.
+   *
+   * That is a transaction kind in the portal's own vocabulary -- TX_TYPES
+   * .OPENBAL -- not a label this migration invented, and production holds
+   * **134** of them: rows 27700-30241 of the ledger tab, October, +3,226
+   * units at `Global`. A retirement that spares rows by kind spares these,
+   * and they go on counting on top of the agreed position.
+   *
+   * 42,262 would have been posted to production as 45,488, with every check
+   * that asked the same question by kind agreeing it was correct.
+   */
+  await query(
+    `INSERT INTO wh_movements
+       (item_id, warehouse_id, location_id, kind, qty_in, business_date)
+     SELECT $1, w.id, l.id, 'Open Balance', 31, DATE '2026-07-03'
+       FROM wh_warehouses w
+       JOIN wh_locations l ON l.warehouse_id = w.id AND l.name = 'Local'
+      WHERE w.code = 'WH-02'`, [t01]);
   eq('a replayed movement is still building the balances beforehand',
-    await at('T01AA01', 'WH-02', 'Local'), 790);
+    await at('T01AA01', 'WH-02', 'Local'), 821);
 
   await stage(ROLLS, [
     ['SKU Code', 'SKU Group', 'Roll SKU', 'Stock By Metter', '',
@@ -646,13 +665,12 @@ async function run() {
     Number((await one<any>(
       `SELECT count(*) AS n FROM wh_movements
         WHERE kind = 'Receiving' AND qty_in = 777`))!.n), 1);
-  /* `IS DISTINCT FROM`, so that a kindless movement left counting is a
-     failure here rather than a row this assertion cannot see. */
+  /* Asked by the marker column, so that neither a kindless movement nor one
+     the warehouse called `Open Balance` can hide from this assertion. */
   eq('and no movement outside the opening balance counts any more',
     Number((await one<any>(
       `SELECT count(*) AS n FROM wh_movements
-        WHERE affects_balance
-          AND kind IS DISTINCT FROM 'Open Balance'`))!.n), 0);
+        WHERE affects_balance AND NOT is_opening_position`))!.n), 0);
   eq('including the one with no kind at all, which the old predicate missed',
     Number((await one<any>(
       `SELECT count(*) AS n FROM wh_movements
@@ -661,6 +679,15 @@ async function run() {
     Number((await one<any>(
       `SELECT count(*) AS n FROM wh_movements
         WHERE kind IS NULL AND qty_in = 13`))!.n), 1);
+  eq('and so is the one the warehouse itself called Open Balance',
+    Number((await one<any>(
+      `SELECT count(*) AS n FROM wh_movements
+        WHERE kind = 'Open Balance' AND qty_in = 31
+          AND NOT affects_balance AND NOT is_opening_position`))!.n), 1);
+  eq('which the posted position does not claim as its own',
+    Number((await one<any>(
+      `SELECT count(*) AS n FROM wh_movements
+        WHERE is_opening_position AND qty_in = 31`))!.n), 0);
   eq('GLOBAL landed at WH-02 / Global',
     await at('T01AA01', 'WH-02', 'Global'), 7);
 
@@ -704,7 +731,7 @@ async function run() {
   eq('and the total is the sum of exactly those places', await total(), 249);
   eq('every opening movement is in the projection', Number((await one<any>(
     `SELECT count(*) AS n FROM wh_movements
-      WHERE kind = 'Open Balance' AND NOT affects_balance`))!.n), 0);
+      WHERE is_opening_position AND NOT affects_balance`))!.n), 0);
 
   const rebuilt = await total();
   await query(`SELECT wh_rebuild_balances()`);

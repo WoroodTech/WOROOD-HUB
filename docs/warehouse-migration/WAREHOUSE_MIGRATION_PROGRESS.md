@@ -2955,9 +2955,64 @@ decision is recorded and again at every import. A row that no longer matches
 is not imported, the mismatching columns are named, and the run exits
 non-zero.
 
+## Step 32 — the kind the warehouse already owned
+
+Pre-deployment verification found a defect that every test and every check
+agreed with.
+
+Step 4 of the execution plan retires the whole ledger and posts the agreed
+position in its place. It has to spare the rows it is about to post, and it
+did that by asking the kind:
+
+```sql
+UPDATE wh_movements SET affects_balance = false
+ WHERE affects_balance AND kind IS DISTINCT FROM 'Open Balance';
+```
+
+`Open Balance` is not a label this migration invented. It is `TX_TYPES.OPENBAL`,
+one of the warehouse's own transaction kinds, and the warehouse has used it:
+`Scarves Inventory` rows 27700–30241, 14–21 October 2026, **134 movements,
+106 items, +3,226 units at `Global`** — a warehouse the business has since
+retired. Production holds every one of them. The predicate would have spared
+them all and left the opening position at **45,488 units across 929 places
+instead of 42,262 across 823**.
+
+Three things hid it.
+
+`wh_dryrun`, where every figure in the plan was measured, never imported
+those 134 rows, so the rehearsal could not reproduce it. A note in the plan
+asserted the opposite — that the 134 in `wh_prod_rehearsal` were left over
+from a rehearsal — and that note was simply wrong.
+
+Every check asked the same question the bug asked. `affects_balance AND kind
+IS DISTINCT FROM 'Open Balance'` returns 0 whether the 134 were retired or
+spared, so the gate would have reported CLEAN over a position 7.6% too high.
+
+And the suites agreed, because they were written against the same idea.
+
+Migration 0085 adds `is_opening_position`: true only for the rows the opening
+step posts, frozen by trigger outside that posting. The retirement, the
+standing-stock query, the double-count guard in `backfill-ledger.ts` and the
+three cell-level exclusions in `reconcile.ts` all ask the column. Nothing
+asks the kind.
+
+The rule worth keeping: **a fact about a movement belongs in a column, not in
+a string the source is also free to use.** `kind` is the warehouse's
+vocabulary, and the warehouse owns every value in it. This is the second time
+the same mistake has been paid for — Step 31's null `kind` cost 59,609 units
+for the same reason.
+
+The rehearsal was rebuilt to match production rather than to be convenient: a
+clone of `wh_dryrun` with the 134 rows imported, checked against production
+at 56,434 movements, 40,473 units, 315 job orders and 522 rolls before step 4
+ran. With 0085 it posts 42,262 across 823 places; the old predicate, replayed
+in a rolled-back transaction on that same database, gives 45,488 across 929.
+The December delta then inserts 643 and moves nothing, and the gate reports
+11 passed, 0 failed.
+
 ### Verification
 
-**2,125 assertions across 34 suites, 0 failing, 0 skipped**, each suite on
+**2,128 assertions across 34 suites, 0 failing, 0 skipped**, each suite on
 its own database cloned from a freshly migrated template; `tsc --noEmit`
-clean. `reconcile.ts` against the full extract: **11 passed, 0 failed,
-0 blocked — CLEAN**.
+clean. `reconcile.ts` against the full extract, on the production-shaped
+copy: **11 passed, 0 failed, 0 blocked — CLEAN**.

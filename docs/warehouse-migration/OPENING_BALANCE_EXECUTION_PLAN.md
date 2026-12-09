@@ -57,8 +57,17 @@ Last measured read-only against production: 56,434 / 0 / 0.
 
 ```sql
 SELECT status, count(*) FROM wh_import_runs GROUP BY 1;
-SELECT count(*) FROM wh_movements WHERE kind = 'Open Balance';  -- expect 0
+SELECT count(*) FROM wh_movements WHERE kind = 'Open Balance';  -- expect 134
 ```
+
+**An earlier draft of this step said "expect 0", and that was wrong.**
+`Open Balance` is one of the warehouse's own transaction kinds — `TX_TYPES`
+has carried `OPENBAL` since before any of this — and the sheet holds 134 rows
+the warehouse itself posted under it: `Scarves Inventory` rows 27700–30241,
+14–21 October 2026, 106 items, **+3,226 units at the retired `Global`
+warehouse**, imported by the 7–8 December ledger backfill. They are genuine
+history. Step 4 must retire them with everything else; §4a says how, and why
+the first attempt did not.
 
 **c. The switches are still off.** On the server:
 
@@ -86,21 +95,22 @@ cd /srv/worood-hub/current/api
 node db/migrate.js
 ```
 
-Expect `84 migration(s) applied` — 81 already there, three new.
+Expect `85 migration(s) applied` — 81 already there, four new.
 
 | | what it does | data changed | risk |
 |---|---|---|---|
 | 0082 | `affects_balance` on `wh_movements`, trigger reads it, rebuild reads it, flag frozen against casual UPDATE | **none** — the column defaults to `true`, so every balance is exactly what it was | low. Column add with a non-volatile default does not rewrite the table |
 | 0083 | content fingerprint, backfills it over 56,434 Scarves movements, replaces the row-number unique index with a content unique index and keeps the old rule for tabs with no fingerprint | 56,434 rows updated | **the one to watch.** Long-ish transaction; `CREATE UNIQUE INDEX` blocks writes to `wh_movements` while it builds. Fails cleanly if the pre-flight above would have failed |
 | 0084 | `wh_roll_balances`, `affects_balance` generated on `wh_rolls`, `wh_roll_availability` view | 296 rolls rewritten (generated STORED column) | low |
+| 0085 | `is_opening_position` on `wh_movements`, frozen by trigger outside the posting itself | **none** — the column defaults to `false`, and the opening position has not been posted yet | low. Column add with a non-volatile default does not rewrite the table |
 
 Each migration file runs inside its own transaction and rolls back on error,
 so a failure leaves no partial state.
 
-**After 0082–0084, balances are unchanged.** The flag defaults to `true`;
-every movement still counts exactly as it did. That is deliberate — the
-switch happens in step 4, in one transaction, not as a side effect of a
-deploy.
+**After 0082–0085, balances are unchanged.** `affects_balance` defaults to
+`true` and `is_opening_position` to `false`; every movement still counts
+exactly as it did. That is deliberate — the switch happens in step 4, in one
+transaction, not as a side effect of a deploy.
 
 ### Verify
 
@@ -112,6 +122,7 @@ SELECT indexdef FROM pg_indexes
                      'wh_movements_source_row_unique_idx',
                      'wh_movements_source_row_idx');
 SELECT COALESCE(SUM(qty), 0) FROM wh_balances;     -- expect the figure from before
+SELECT count(*) FROM wh_movements WHERE is_opening_position;  -- expect 0
 ```
 
 ---
@@ -202,12 +213,53 @@ reads double. Neither looks like an error from outside.
 ```sql
 SELECT COALESCE(SUM(qty), 0) FROM wh_balances;                    -- 42262
 SELECT count(*) FROM wh_movements
- WHERE affects_balance AND kind <> 'Open Balance';                -- 0
+ WHERE affects_balance AND NOT is_opening_position;               -- 0
+SELECT count(*) FROM wh_movements WHERE is_opening_position;      -- 826
 SELECT count(*) FROM wh_movements;                                -- 56434 + ~826
 SELECT COALESCE(SUM(metres), 0) FROM wh_roll_balances;            -- 15527.79
 SELECT count(*) FROM wh_job_orders;                               -- 315
 SELECT count(*) FROM wh_rolls WHERE job_order_id IS NOT NULL;     -- unchanged
 ```
+
+### 4a. Why the retirement asks a column and not the kind
+
+The first version of step 4 retired the history with
+
+```sql
+UPDATE wh_movements SET affects_balance = false
+ WHERE affects_balance AND kind IS DISTINCT FROM 'Open Balance';
+```
+
+so that the rows it was about to post would not be retired by the same
+statement that retired everything else. On `wh_dryrun` that was correct,
+because `wh_dryrun` holds no ledger row kinded `Open Balance`. **Production
+holds 134 of them** (§1b), and that predicate would have spared every one:
+**45,488 units across 929 places instead of the approved 42,262 across 823**,
+with +3,226 of it standing at `Global`, a warehouse the business retired.
+
+Worse, it would not have announced itself. Every check written at the time
+asked the same question the bug asked — `affects_balance AND kind IS DISTINCT
+FROM 'Open Balance'` — and that returns 0 whether the 134 were retired or
+spared. The gate would have reported CLEAN over a position 7.6% too high.
+
+Migration 0085 adds `is_opening_position`, a column that is true only for the
+rows this step posts. The retirement, the standing-stock query and the three
+cell-level exclusions in `reconcile.ts` all ask the column; nothing asks the
+kind. The column is frozen by trigger outside the posting itself, so it
+cannot later be set on a row that did not carry the agreed position.
+
+The general rule, which is why this is written down rather than just fixed: a
+fact about a movement belongs in a column, not in a string the source is also
+free to use. `kind` is the warehouse's own vocabulary and the warehouse owns
+every value in it.
+
+**Rehearsed, 9 December 2026**, on a copy made production-shaped by importing
+the 134 missing rows into a clone of `wh_dryrun` — 56,434 movements, 40,473
+units, 315 job orders, 522 rolls, matching production exactly before step 4.
+With 0085 the step posts 42,262 across 823 places; re-running the old
+predicate inside a rolled-back transaction on the same database gives 45,488
+across 929. The December delta then inserts 643 and moves nothing, and
+`reconcile.ts` reports **11 passed, 0 failed — CLEAN**.
 
 ---
 
@@ -262,15 +314,19 @@ Then add `--apply --confirm-production`.
 
 ```sql
 SELECT count(*) FROM wh_movements
- WHERE business_date BETWEEN '2026-12-01' AND '2026-12-08';       -- 5852
+ WHERE business_date BETWEEN '2026-12-01' AND '2026-12-08';       -- 5854
 SELECT count(*) FROM wh_movements
  WHERE business_date BETWEEN '2026-12-01' AND '2026-12-08'
    AND affects_balance;                                           -- 826, the
                                        -- opening balances and nothing else
 SELECT count(*) FROM wh_movements
- WHERE affects_balance AND kind IS DISTINCT FROM 'Open Balance';  -- 0
+ WHERE affects_balance AND NOT is_opening_position;               -- 0
 SELECT COALESCE(SUM(qty), 0) FROM wh_balances;                    -- still 42262
 ```
+
+5,854, not the 5,852 an earlier draft gave: the two rows of §7d, which the
+sheet leaves without a warehouse and an approved decision supplies one for,
+are in the window too. Measured on the 9 December rehearsal.
 
 Run it a second time. It must insert **zero**.
 
@@ -284,12 +340,15 @@ node -r tsx/cjs src/modules/warehouse/migration/reconcile.ts --run=<uuid>
 
 The cutover gate compares the ledger against its own projection and every
 imported movement against the cell it was read from. Both now respect
-`affects_balance`, and the cell-level check excludes `Open Balance` rows —
-they come from a tab of positions, where column 8 is "WH-04 Credits of B",
-not a tab of movements. Those exclusions use `IS DISTINCT FROM`, because
-`kind` is nullable and 1,491 movements had none at the moment the opening
-balances were posted — 1,503 once the December delta had run, none of them
-affecting a balance.
+`affects_balance`, and the cell-level check excludes the opening position —
+it comes from a tab of positions, where column 8 is "WH-04 Credits of B",
+not a tab of movements. Those exclusions ask `is_opening_position`, not the
+kind: the 134 ledger rows the warehouse itself posted as `Open Balance` are
+ordinary movements read from the movement tab, and they must be checked
+against their cells like any other (§4a). Null `kind` is no longer part of
+the question — 1,491 movements had none at the moment the opening balances
+were posted, 1,503 once the December delta had run, none of them affecting a
+balance.
 
 **Section 2b is the one that says the stock is right.** It compares
 `wh_balances` against ` Warehouses Summury` item by item and place by place,
@@ -669,6 +728,10 @@ return.
 0 failed, 0 blocked — CLEAN.** Every figure below was measured on a
 production-shaped copy, not estimated.
 
+* The retirement collision with the warehouse's own `Open Balance` kind is
+  **settled** (§4a): migration 0085 marks the opening position in a column
+  of its own and every predicate now asks that column. Rehearsed on a
+  production-shaped copy: 42,262 with the fix, 45,488 without.
 * The two December rows with no warehouse are **settled** (§7d): WH-02 /
   Local for both, recorded as `IMPORT_AS` decisions with a content check the
   importer re-applies on every run. Stated in the file as an operational
@@ -697,9 +760,16 @@ production-shaped copy, not estimated.
   workbook. They are not estimates. Where the workbook has been edited
   since an earlier analysis, the dry run is right and this document is the
   stale one — **believe the dry run**, and re-approve if the numbers differ.
-* `wh_prod_rehearsal` is **not** pristine production: it carries 134
-  `Open Balance` movements left by an earlier rehearsal. The real ledger
-  figure is **56,300** movements, of which **1,491 have a null `kind`** —
-  the rows the retirement bug missed. Production itself is on migration
-  0081 and has no `affects_balance` column at all, so it can hold no
-  opening balances.
+* An earlier note here said `wh_prod_rehearsal` was "not pristine
+  production" because it carried 134 `Open Balance` movements "left by an
+  earlier rehearsal". **That was wrong, and it mattered.** Production holds
+  those 134 itself; they are real ledger rows read from `Scarves Inventory`
+  (§1b, §4a). The production ledger is **56,434** movements, not 56,300 —
+  56,300 is `wh_dryrun`, which never imported them. 1,491 movements have a
+  null `kind`. Production is on migration 0081 and has no `affects_balance`
+  column at all, so it can hold no opening balances yet.
+* **A rehearsal database is only evidence where it is shaped like
+  production.** The gap above was invisible for as long as every rehearsal
+  ran on a copy that did not have the rows. The 9 December rehearsal
+  therefore imported them first and checked the movement count, balance
+  units, job orders and rolls against production before running step 4.

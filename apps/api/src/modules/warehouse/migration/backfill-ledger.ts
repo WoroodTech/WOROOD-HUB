@@ -1269,11 +1269,17 @@ async function main() {
    * It is not left to the operator to remember. An opening balance in the
    * database is a date, the rows being imported have dates, and if they
    * overlap without the flag this refuses rather than double-counts.
+   *
+   * `is_opening_position`, not `kind = 'Open Balance'`: the warehouse posts
+   * that kind itself and 134 historical rows carry it, dated October. Asked
+   * by kind, this guard would read October as the opening date and refuse
+   * every November import on a sheet that has no opening position at all.
+   * Migration 0085.
    */
   const informational = argv.includes('--informational');
   const opening = await one<any>(
     `SELECT to_char(max(business_date), 'YYYY-MM-DD') AS d
-       FROM wh_movements WHERE kind = 'Open Balance' AND affects_balance`);
+       FROM wh_movements WHERE is_opening_position AND affects_balance`);
   if (!informational && opening?.d) {
     const covered = ready.filter((c) => c.day! <= opening.d);
     if (covered.length) {
