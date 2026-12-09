@@ -451,7 +451,12 @@ export class WarehouseOrdersService {
       ok: true,
       patch,
       orders: orders.length,
-      /* Ledger rows, which is one per line on either store. */
+      /*
+       * Ledger rows — one per line, or one per shelf where a line had to
+       * come off more than one. `pieces` below is what was sold and is
+       * what the screen reports; this is how many movements recording it
+       * went in, which is the figure to compare against the ledger.
+       */
       rows,
       pieces: orders.reduce(
         (n, o) => n + o.lines.reduce((m, l) => m + l.quantity, 0), 0),

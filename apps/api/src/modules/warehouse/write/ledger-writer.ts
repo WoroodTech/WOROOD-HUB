@@ -291,10 +291,27 @@ export class WarehousePgLedgerWriter extends WarehouseTxWriter {
       const places = await this.resolvePlaces(c, drafts);
 
       /* ------------------------------------------- the stock guard -- */
+      /*
+       * Which shelf the sale is earmarked for, where the warehouse has
+       * shelves and the posting did not name one.
+       *
+       * The two are not interchangeable to the business — `SELLABLE` is
+       * WH-02's two shelves, the opening position filed "Stander WH-02"
+       * onto Local and "GLOBAL" onto Global, and a workshop's grade A
+       * splits between them — so a national order comes off Local and a
+       * global order off Global whenever that shelf can cover it. It is a
+       * preference, not a fence: when the earmarked shelf runs short the
+       * rest comes off the other, because the stock is in the building and
+       * refusing the sale would be the bug this whole change is about.
+       */
+      const preferredShelf = dto.globalOrder ? 'Global'
+        : dto.nationalOrder ? 'Local' : null;
+
+      let plan = new Map<string, Withdrawal[]>();
       if (direction === 'out' || type.mode === 'transfer') {
-        await this.assertEnoughStock(c, lines, items,
+        plan = await this.planWithdrawals(c, lines, items,
           places.get(placeKey(dto.warehouse, dto.location ?? ''))!,
-          dto.warehouse, dto.location ?? '');
+          dto.warehouse, dto.location ?? '', preferredShelf);
       }
 
       /* --------------------------------------------- the serial ----- */
@@ -332,6 +349,29 @@ export class WarehousePgLedgerWriter extends WarehouseTxWriter {
       const ids: string[] = [];
       for (const d of drafts) {
         const place = places.get(placeKey(d.warehouse, d.location))!;
+        /*
+         * A row per shelf the stock actually comes off.
+         *
+         * Taking stock out of a warehouse without naming a shelf used to
+         * write one row against the no-shelf bucket, whatever the pieces
+         * were really standing on. The balance of the shelf holding them
+         * never moved and the no-shelf row went negative to match — the
+         * total stayed right, every per-place figure went wrong. The plan
+         * says which shelves the quantity is coming off; each becomes its
+         * own movement, carrying the same operation, patch and order
+         * number, so one sale is still one operation however many shelves
+         * it had to reach into.
+         *
+         * Everything else — a posting that named its shelf, a receipt, a
+         * transfer's two legs, a warehouse with no shelves at all — has
+         * exactly one slice and writes exactly one row, as before.
+         */
+        const slices: Withdrawal[] = d.qtyOut > 0
+          ? plan.get(normalise(d.item))
+            ?? [{ locationId: place.locationId, qty: d.qtyOut }]
+          : [{ locationId: place.locationId, qty: d.qtyIn }];
+
+        for (const s of slices) {
         const row = await c.query(
           `INSERT INTO wh_movements
              (business_date, item_id, warehouse_id, location_id, kind,
@@ -339,8 +379,8 @@ export class WarehousePgLedgerWriter extends WarehouseTxWriter {
               notes, entered_by_id, entered_by_name, operation_id)
            VALUES ($1::date,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
            RETURNING id`,
-          [day, items.get(normalise(d.item)), place.warehouseId, place.locationId,
-            type.kind, d.qtyIn, d.qtyOut,
+          [day, items.get(normalise(d.item)), place.warehouseId, s.locationId,
+            type.kind, d.qtyIn ? s.qty : 0, d.qtyOut ? s.qty : 0,
             orderNumber(dto.nationalOrder) || null,
             orderNumber(dto.globalOrder) || null,
             patch || null,
@@ -356,7 +396,8 @@ export class WarehousePgLedgerWriter extends WarehouseTxWriter {
              */
             String(dto.notes ?? '').trim() || null,
             p.id ?? null, by || null, operationId]);
-        ids.push(row.rows[0].id);
+          ids.push(row.rows[0].id);
+        }
       }
 
       const out = {
@@ -469,41 +510,129 @@ export class WarehousePgLedgerWriter extends WarehouseTxWriter {
    * write, so two issues of five against a balance of eight both pass. Here
    * the second waits for the first to commit and is then refused.
    *
-   * Rows are locked in a fixed order — sorted by item — so two postings
-   * touching the same two items take the locks the same way round and cannot
-   * deadlock against each other.
+   * Rows are locked in a fixed order — sorted by item, and within an item by
+   * location key — so two postings touching the same two items take the
+   * locks the same way round and cannot deadlock against each other.
+   *
+   * **The place measured is the place the posting names, and no smaller.**
+   * A posting that names a location is weighed against that location. A
+   * posting that names none is weighed against the whole warehouse, every
+   * location inside it included, because that is what the warehouse holds
+   * and what every reader — the dashboard, the item card, the order screen
+   * and the patch pre-check — already calls its balance.
+   *
+   * Reading only the no-location row instead was what refused a New Order
+   * for stock the building really had. Balances are keyed per location, and
+   * `wh_location_key` buckets "no location" under the nil uuid, so a piece
+   * returned to WH-02 / Local sat in a row a sale out of WH-02 — which
+   * names no location, as all 36,624 of the ledger's sales do — never
+   * looked at. The screen said three, the writer said zero, and only the
+   * writer was consulted before refusing.
+   *
+   * Only `NEW ORDER` reaches here without a location: every other kind that
+   * takes stock out requires one. So this widens the measure for sales and
+   * leaves every other posting weighed exactly where it was.
+   *
+   * **And it says which shelves the quantity comes off.** Measuring the
+   * warehouse and then writing the movement against the no-shelf bucket
+   * would keep the total honest and every per-place figure wrong — the
+   * shelf holding the pieces unchanged, a negative beside it standing in
+   * for them. So the same locked read that decides whether there is enough
+   * also decides where it is taken from: the earmarked shelf first where
+   * there is one, then the rest, fullest-shelf order broken by name so two
+   * identical postings always choose identically. Nothing is drawn from a
+   * bucket that has nothing, so a pre-existing negative is never deepened
+   * and never counted as stock.
    *
    * The ledger already has about a hundred negative balances from before any
    * of this existed. They are left alone; this stops new ones.
    */
-  private async assertEnoughStock(
+  private async planWithdrawals(
     c: any, lines: PostLine[], items: Map<string, string>,
     place: { warehouseId: string; locationId: string | null },
-    warehouse: string, location: string,
-  ) {
+    warehouse: string, location: string, preferredShelf: string | null,
+  ): Promise<Map<string, Withdrawal[]>> {
     const where = location ? `${warehouse} / ${location}` : warehouse;
     const ordered = [...lines].sort((a, b) =>
       normalise(a.item).localeCompare(normalise(b.item)));
+    const plan = new Map<string, Withdrawal[]>();
 
     for (const l of ordered) {
       const itemId = items.get(normalise(l.item))!;
-      const r = await c.query(
-        `SELECT qty FROM wh_balances
-          WHERE item_id = $1 AND warehouse_id = $2
-            AND location_key = wh_location_key($3)
-          FOR UPDATE`,
-        [itemId, place.warehouseId, place.locationId]);
-      const have = r.rows.length ? Number(r.rows[0].qty) : 0;
 
-      if (have <= 0) {
-        throw new BadRequestException(
-          `"${l.item}" has ${have} in ${where} — it cannot be taken out.`);
+      /* A posting that named its shelf is weighed against that shelf and
+         taken off it — the behaviour every kind but a sale has always had. */
+      if (place.locationId) {
+        const r = await c.query(
+          `SELECT qty FROM wh_balances
+            WHERE item_id = $1 AND warehouse_id = $2
+              AND location_key = wh_location_key($3)
+            FOR UPDATE`,
+          [itemId, place.warehouseId, place.locationId]);
+        const only = r.rows.length ? Number(r.rows[0].qty) : 0;
+        enough(l, only, where);
+        plan.set(normalise(l.item),
+          [{ locationId: place.locationId, qty: l.quantity }]);
+        continue;
       }
-      if (l.quantity > have) {
-        throw new BadRequestException(
-          `"${l.item}" has only ${have} in ${where}, and ${l.quantity} were asked for.`);
+
+      /*
+       * Every bucket of this item in this warehouse, locked in key order so
+       * two postings reaching for the same shelves take them the same way
+       * round. `FOR UPDATE OF b` because the shelf name comes from an outer
+       * join, and the nullable side of one cannot be locked.
+       */
+      const r = await c.query(
+        `SELECT b.location_id, b.qty, COALESCE(lo.name, '') AS loc
+           FROM wh_balances b
+           LEFT JOIN wh_locations lo ON lo.id = b.location_id
+          WHERE b.item_id = $1 AND b.warehouse_id = $2
+          ORDER BY b.location_key
+          FOR UPDATE OF b`,
+        [itemId, place.warehouseId]);
+
+      const buckets = r.rows.map((row: any) => ({
+        locationId: (row.location_id ?? null) as string | null,
+        name: String(row.loc ?? ''),
+        qty: Number(row.qty),
+      }));
+
+      /* What the warehouse holds: the net, negatives included, which is the
+         figure the dashboard, the item card and the order screen all show. */
+      const have = buckets.reduce((n: number, b: any) => n + b.qty, 0);
+      enough(l, have, where);
+
+      /* Only what a shelf actually has can come off it. */
+      const drawable = buckets
+        .filter((b: any) => b.qty > 0)
+        .sort((a: any, b: any) => {
+          const rank = (x: any) => (preferredShelf && x.name === preferredShelf ? 0 : 1);
+          return rank(a) - rank(b) || b.qty - a.qty || a.name.localeCompare(b.name);
+        });
+
+      let need = l.quantity;
+      const slices: Withdrawal[] = [];
+      for (const b of drawable) {
+        if (need <= 0) break;
+        const take = Math.min(need, b.qty);
+        slices.push({ locationId: b.locationId, qty: take });
+        need -= take;
       }
+      /*
+       * Unreachable while the net is what was checked — the positives can
+       * never add to less than the net. Kept because a sale that silently
+       * posted less than it was asked for would be the worst of the
+       * failures this method exists to prevent.
+       */
+      if (need > 0) {
+        throw new BadRequestException(
+          `"${l.item}" has ${have} in ${where}, but only `
+          + `${l.quantity - need} of the ${l.quantity} asked for could be `
+          + 'taken off a shelf. Nothing was posted.');
+      }
+      plan.set(normalise(l.item), slices);
     }
+    return plan;
   }
 
   /** Has this reference already gone in, under this kind? */
@@ -677,6 +806,31 @@ export class WarehousePgLedgerWriter extends WarehouseTxWriter {
 
 const placeKey = (warehouse: string, location: string) =>
   `${warehouse}\u0000${location ?? ''}`;
+
+/** A quantity, and the shelf inside the warehouse it comes off. */
+interface Withdrawal {
+  /** Null for the bucket that names no shelf. */
+  locationId: string | null;
+  qty: number;
+}
+
+/**
+ * The ceiling, in the one place both readings of a balance use it.
+ *
+ * The wording is the Apps Script's and is quoted in the tests, so it stays
+ * exactly as it was: a place holding zero or less cannot be taken from at
+ * all, and a place holding some cannot be taken below zero.
+ */
+function enough(l: PostLine, have: number, where: string) {
+  if (have <= 0) {
+    throw new BadRequestException(
+      `"${l.item}" has ${have} in ${where} — it cannot be taken out.`);
+  }
+  if (l.quantity > have) {
+    throw new BadRequestException(
+      `"${l.item}" has only ${have} in ${where}, and ${l.quantity} were asked for.`);
+  }
+}
 
 /**
  * Take the next Receiving serial, inside the posting's transaction.
