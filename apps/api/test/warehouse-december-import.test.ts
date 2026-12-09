@@ -349,15 +349,35 @@ async function run() {
     `SELECT item_id FROM wh_item_name_map_dev
       WHERE legacy_name = 'December Test Scarf'`))!.item_id;
   const wh = (await one<any>(`SELECT id FROM wh_warehouses WHERE code='WH-02'`))!.id;
+  /*
+   * First, a movement the WAREHOUSE posted as `Open Balance` -- its own
+   * transaction kind, which production holds 134 of, dated October. It is
+   * not an opening position and must not arm the guard, or every import of
+   * a sheet that has never had an opening position would be refused on the
+   * strength of a kind somebody typed in a cell.
+   */
   await query(
     `INSERT INTO wh_movements
        (item_id, warehouse_id, kind, qty_in, business_date, affects_balance)
-     VALUES ($1, $2, 'Open Balance', 500, DATE '2026-12-08', true)`,
+     VALUES ($1, $2, 'Open Balance', 44, DATE '2026-12-08', true)`,
+    [item, wh]);
+  await stage([row({ in: '9', order: '#OK', chPoint: '1' })]);
+  const beforeGuard = await count();
+  importer('--apply', '--from=2026-12-01', '--to=2026-12-08');
+  eq('a movement the warehouse called Open Balance does not arm the guard',
+    await count(), beforeGuard + 1);
+
+  /* Now the real thing: the opening position, marked as such. */
+  await query(
+    `INSERT INTO wh_movements
+       (item_id, warehouse_id, kind, qty_in, business_date, affects_balance,
+        is_opening_position)
+     VALUES ($1, $2, 'Open Balance', 500, DATE '2026-12-08', true, true)`,
     [item, wh]);
 
   /* A December line nobody has imported yet, so there is something for the
      guard to refuse. A run with nothing to do refuses nothing. */
-  await stage([row({ in: '9', order: '#OK', chPoint: '1' })]);
+  await stage([row({ in: '9', order: '#OK2', chPoint: '2' })]);
   const before = await count();
 
   let refused = '';
@@ -373,14 +393,18 @@ async function run() {
   /* The same import, stated honestly, is allowed. */
   importer('--apply', '--from=2026-12-01', '--to=2026-12-08', '--informational');
   eq('with --informational it goes in', await count(), before + 1);
-  eq('and the opening balance is still the only thing moving stock',
-    Number((await one<any>(
-      `SELECT COALESCE(SUM(qty), 0) AS q FROM wh_balances`))!.q), 500);
+  /* 500 from the opening position, 44 from the warehouse's own `Open
+     Balance` movement, and 9 + 9 from the two guarded imports, which are
+     informational only on the second. */
+  const standing = Number((await one<any>(
+    `SELECT COALESCE(SUM(qty), 0) AS q FROM wh_balances`))!.q);
+  eq('the opening position and the history that is merely named like it '
+    + 'both stand, and neither is confused for the other', standing, 553);
 
   await query(`SELECT wh_rebuild_balances()`);
   eq('and a rebuild agrees',
     Number((await one<any>(
-      `SELECT COALESCE(SUM(qty), 0) AS q FROM wh_balances`))!.q), 500);
+      `SELECT COALESCE(SUM(qty), 0) AS q FROM wh_balances`))!.q), standing);
 
   /* ===================================================================== */
   section('G. a warehouse the sheet left blank, supplied by a decision');

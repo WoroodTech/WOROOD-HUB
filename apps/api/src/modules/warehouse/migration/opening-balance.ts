@@ -461,7 +461,7 @@ async function main() {
   const standing = await one<any>(
     `SELECT count(*)::int AS n, COALESCE(SUM(qty_in - qty_out), 0)::int AS q
        FROM wh_movements
-      WHERE affects_balance AND kind IS DISTINCT FROM 'Open Balance'`);
+      WHERE affects_balance AND NOT is_opening_position`);
   console.log(`\n  ${standing.n} historical movement(s) currently build the `
     + `balances, to ${standing.q} unit(s).`);
   console.log('  They will stop counting, in the same transaction that posts '
@@ -504,28 +504,36 @@ async function main() {
      * the change outright unless `wh.rebalancing` says a rebuild is coming,
      * which is the next statement but one.
      *
-     * The predicate excludes `Open Balance` so that re-running this does not
-     * retire the opening balances it posted the first time.
+     * The predicate excludes the opening position itself, so that re-running
+     * this does not retire the figures it posted the first time.
      *
-     * `IS DISTINCT FROM`, not `<>`, and the difference is not stylistic.
-     * `kind` is nullable and 1,491 of the backfilled movements in the
-     * production-shaped rehearsal have no kind at all. `NULL <> 'Open
-     * Balance'` is NULL, not true, so `<>` matched none of them: they were
-     * left counting, on top of the opening balance that was supposed to
-     * replace them, and the stock came out 59,609 units over. The dry run
-     * could not show it either, because the count above used the same
-     * predicate and under-reported by the same 1,491 rows.
+     * It asks `is_opening_position`, a column this importer writes, and NOT
+     * `kind = 'Open Balance'`. That distinction is the whole of migration
+     * 0085 and it was bought twice:
      *
-     * This is the single most dangerous shape of bug in this file -- a
-     * three-valued-logic slip that silently does less than it says -- so
-     * both statements now use the null-safe form and the test fixture
-     * carries a kindless movement specifically to hold them to it.
+     *   `kind <> 'Open Balance'` missed every one of the 1,491 movements
+     *   whose kind is NULL, because `NULL <> 'x'` is NULL rather than true.
+     *   They were left counting on top of the position meant to replace
+     *   them: 59,609 units over.
+     *
+     *   `kind IS DISTINCT FROM 'Open Balance'` fixed the nulls and was still
+     *   wrong, because `Open Balance` is not ours. It is one of the
+     *   warehouse's own transaction kinds, and production holds 134 real
+     *   movements carrying it -- October, at `Global`, +3,226 units. Asked
+     *   by kind, the retirement would have spared exactly those and the
+     *   stock would have come out 45,488 against an agreed 42,262.
+     *
+     * Both are the same mistake: deciding what a row IS from a string the
+     * source also writes. The column cannot be confused with the source's
+     * vocabulary, so there is no third version of this bug to find. The
+     * fixture carries a kindless movement AND a historical movement whose
+     * kind is `Open Balance`, and both must be retired.
      */
     await c.query(`SET LOCAL wh.rebalancing = 'on'`);
     retired = (await c.query(
       `UPDATE wh_movements SET affects_balance = false
         WHERE affects_balance
-          AND kind IS DISTINCT FROM 'Open Balance'`)).rowCount ?? 0;
+          AND NOT is_opening_position`)).rowCount ?? 0;
 
     for (const p of postings) {
       const place = places.get(`${p.warehouse}|${p.location ?? ''}`)!;
@@ -539,11 +547,11 @@ async function main() {
       const done = await c.query(
         `INSERT INTO wh_movements
            (item_id, warehouse_id, location_id, kind, qty_in, qty_out,
-            business_date, notes, affects_balance,
+            business_date, notes, affects_balance, is_opening_position,
             source_spreadsheet_id, source_tab, source_row, import_run_id,
             source_content_key, source_content_seq)
-         VALUES ($1,$2,$3,'Open Balance',$4,$5,$6::date,$7,true,$8,$9,$10,$12,
-                 $11,1)
+         VALUES ($1,$2,$3,'Open Balance',$4,$5,$6::date,$7,true,true,
+                 $8,$9,$10,$12,$11,1)
          ON CONFLICT (source_spreadsheet_id, source_tab,
                       source_content_key, source_content_seq)
            WHERE source_content_key IS NOT NULL

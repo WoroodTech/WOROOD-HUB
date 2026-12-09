@@ -393,7 +393,7 @@ async function main() {
               -- the plain form dropped every one of them out of this check
               -- -- a gate quietly examining 1,491 fewer rows than it claims
               -- is worse than no gate at all.
-              AND m.kind IS DISTINCT FROM 'Open Balance'
+              AND NOT m.is_opening_position
               -- A row whose cells were read against their sign carries them
               -- verbatim in source_qty_raw and is a reading on the record,
               -- not a mismatch (0074). The reading is checked below instead.
@@ -418,7 +418,7 @@ async function main() {
                ON r.tab = m.source_tab AND r.source_row = m.source_row
               AND r.run_id = m.import_run_id
             WHERE m.source_qty_raw IS NOT NULL
-              AND m.kind IS DISTINCT FROM 'Open Balance'
+              AND NOT m.is_opening_position
               AND NOT (
                 (m.qty_out = 0 AND m.qty_in =
                    - NULLIF(btrim(COALESCE(r.cells->>9,'')),'')::numeric)
@@ -433,7 +433,7 @@ async function main() {
              JOIN wh_import_rows r
                ON r.tab = m.source_tab AND r.source_row = m.source_row
               AND r.run_id = m.import_run_id
-            WHERE m.source_row IS NOT NULL AND m.kind IS DISTINCT FROM 'Open Balance'`);
+            WHERE m.source_row IS NOT NULL AND NOT m.is_opening_position`);
 
         if (String(totalLedger.s) !== String(totalProjected.s)) {
           fail('Balances, item by item and place by place',
@@ -490,7 +490,7 @@ async function main() {
         WHERE run_id = $1 AND tab = $2 ORDER BY source_row`,
       [run.id, SUMMARY_TAB]);
     const opening = Number((await one<any>(
-      `SELECT count(*)::int n FROM wh_movements WHERE kind = 'Open Balance'`))!.n);
+      `SELECT count(*)::int n FROM wh_movements WHERE is_opening_position`))!.n);
 
     if (!staged.length) {
       blocked('Balances against ' + SUMMARY_TAB,
