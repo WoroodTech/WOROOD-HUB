@@ -358,8 +358,8 @@ export class SyncService {
             await c.query(
               `INSERT INTO sd_order_line_items (order_id, shopify_gid, product_gid, variant_gid,
                   title, variant_title, sku, quantity, current_quantity, original_total, discounted_total,
-                  unfulfilled_quantity)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+                  unfulfilled_quantity, variant_sku)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
                ON CONFLICT (shopify_gid) DO UPDATE SET
                  -- Corrected and pruned, not merely inserted. DO NOTHING froze
                  -- an edited line at its original figures and left a removed
@@ -381,13 +381,20 @@ export class SyncService {
                  unfulfilled_quantity =
                    COALESCE(EXCLUDED.unfulfilled_quantity,
                             sd_order_line_items.unfulfilled_quantity),
+                 -- Coalesced for the same reason, and for one more: a variant
+                 -- deleted since the sale comes back null, and a product
+                 -- having been deleted is no reason to forget the code it
+                 -- last carried.
+                 variant_sku =
+                   COALESCE(EXCLUDED.variant_sku, sd_order_line_items.variant_sku),
                  title = EXCLUDED.title, variant_title = EXCLUDED.variant_title`,
               [row.id, li.id, li.product?.id ?? null, li.variant?.id ?? null,
                li.title, li.variant?.title ?? null, li.sku ?? null,
                li.quantity ?? 0, li.currentQuantity ?? li.quantity ?? 0,
                shopMoney(li.originalTotalSet), shopMoney(li.discountedTotalSet),
                typeof li.unfulfilledQuantity === 'number'
-                 ? li.unfulfilledQuantity : null]);
+                 ? li.unfulfilledQuantity : null,
+               li.variant?.sku ?? null]);
           }
           // Anything on the order here that Shopify no longer lists was removed.
           if (prunable) {
@@ -1065,7 +1072,12 @@ export class SyncService {
                    # order's displayFulfillmentStatus -- that cannot say
                    # two of three pieces shipped.
                    unfulfilledQuantity
-                   product { id } variant { id title }
+                   # The variant's SKU is read as well as the line's own,
+                   # because lineItem.sku is a snapshot Shopify freezes at
+                   # purchase: re-point a variant's code afterwards and every
+                   # order already taken keeps the old string for ever. The
+                   # variant carries what the product is called today.
+                   product { id } variant { id title sku }
                    originalTotalSet   { shopMoney { amount } }
                    discountedTotalSet { shopMoney { amount } }
                  } }

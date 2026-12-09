@@ -87,7 +87,7 @@ const CUSTOMER_FIELDS = `
  */
 const LINE_ITEM_FIELDS = `
   id title sku quantity currentQuantity unfulfilledQuantity
-  product { id } variant { id title }
+  product { id } variant { id title sku }
   originalTotalSet   { shopMoney { amount } }
   discountedTotalSet { shopMoney { amount } }
 `;
