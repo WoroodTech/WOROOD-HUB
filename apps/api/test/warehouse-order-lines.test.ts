@@ -212,6 +212,25 @@ async function main() {
       [{ title: 'A', variantTitle: 'Beige', sku: 'S',
         quantity: 1, value: 100, unitPrice: 100 }]);
 
+    /* Shopify freezes `lineItem.sku` at purchase. Re-point the variant's
+       code afterwards and every order already taken keeps the old string,
+       so matching has to read the variant's code and keep the snapshot
+       only for when there is no variant left to ask. */
+    eq('the live variant code is what the line is matched by',
+      postableLines('#4c', [{ ...line(1, 1, 0, 100), variant_sku: 'WLS-812015' }]),
+      [{ title: 'A', variantTitle: null, sku: 'WLS-812015',
+        quantity: 1, value: 100, unitPrice: 100 }]);
+
+    eq('and the sold-under code is the fallback, for a deleted variant',
+      postableLines('#4d', [{ ...line(1, 1, 0, 100), variant_sku: null }]),
+      [{ title: 'A', variantTitle: null, sku: 'S',
+        quantity: 1, value: 100, unitPrice: 100 }]);
+
+    eq('a line with neither carries no code at all',
+      postableLines('#4e', [{ ...line(1, 1, 0, 100), sku: null, variant_sku: null }]),
+      [{ title: 'A', variantTitle: null, sku: null,
+        quantity: 1, value: 100, unitPrice: 100 }]);
+
     /* Written at different moments: never a negative quantity. */
     eq('more unfulfilled than current is nought, not minus one',
       postableLines('#5', [line(3, 2, 3, 750)]), []);
@@ -524,6 +543,18 @@ async function main() {
       paged.includes('unfulfilled_quantity'));
     check('without blanking a figure already stored',
       paged.includes('COALESCE(EXCLUDED.unfulfilled_quantity'));
+
+    /* And the live variant code, on both roads. `lineItem.sku` alone is a
+       snapshot, so a selection that asks only for it leaves the mirror
+       holding a code the catalogue has retired. */
+    check('the paged path asks the variant for its SKU',
+      /variant\s*\{[^}]*\bsku\b/.test(paged));
+    check('and so does the bulk export',
+      /variant\s*\{[^}]*\bsku\b/.test(bulk));
+    check('the shared upsert writes variant_sku',
+      paged.includes('variant_sku'));
+    check('without blanking a code already stored',
+      paged.includes('COALESCE(EXCLUDED.variant_sku'));
   }
 
   console.log(`\n${pass + fail} assertions: ${pass} passed, ${fail} failed`);

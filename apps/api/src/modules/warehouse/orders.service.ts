@@ -53,7 +53,21 @@ export interface MirrorLine {
   title: string;
   /** The listing's second field, where it has one. */
   variant_title?: string | null;
+  /**
+   * `LineItem.sku` — the code the line was *sold* under.
+   *
+   * Shopify freezes it at purchase and never revises it, so it is the record
+   * of the sale rather than a way to find the product today.
+   */
   sku?: string | null;
+  /**
+   * `LineItem.variant.sku` — the code the product carries *now*.
+   *
+   * What matching reads. Null where the line was written before this was
+   * asked for, or where the variant has since been deleted; in both cases
+   * the snapshot above is all there is.
+   */
+  variant_sku?: string | null;
   /** `LineItem.quantity` — ordered, INCLUDING refunded and removed units. */
   quantity: number;
   /** `LineItem.currentQuantity` — ordered, EXCLUDING them. */
@@ -134,7 +148,12 @@ export function postableLines(
 
     out.push({
       title: r.title, variantTitle: r.variant_title ?? null,
-      sku: r.sku ?? null,
+      /* The live code first. Re-point a variant's SKU in Shopify and every
+         order already taken keeps the old string on its line for ever, so
+         reading the snapshot made a catalogue that had moved on look as
+         though it had lost the product. The snapshot is the fallback, which
+         is what remains when the variant has since been deleted. */
+      sku: r.variant_sku ?? r.sku ?? null,
       quantity: shipped, value, unitPrice: price,
     });
   }
@@ -373,7 +392,7 @@ export class WarehouseOrdersService {
      * is `postableLines`, which is where the arithmetic and its reasons live.
      */
     const mirror = await query<any>(
-      `SELECT title, variant_title, sku,
+      `SELECT title, variant_title, sku, variant_sku,
               quantity, current_quantity, unfulfilled_quantity,
               discounted_total, original_total
          FROM sd_order_line_items
