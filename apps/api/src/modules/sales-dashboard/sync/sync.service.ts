@@ -888,8 +888,11 @@ export class SyncService {
   }
 
   /** Public entry point for the detached runner above. */
-  startLongJob(resource: string, label: string, job: () => Promise<number>) {
-    return this.startDetached(resource, label, job);
+  startLongJob(
+    resource: string, label: string, job: () => Promise<number>,
+    opts: { ownClaim?: boolean } = {},
+  ) {
+    return this.startDetached(resource, label, job, opts);
   }
 
   get sourceKind() { return this.shopify.source.kind; }
@@ -1198,6 +1201,7 @@ export class SyncService {
    */
   private async startDetached(
     resource: string, label: string, job: () => Promise<number>,
+    opts: { ownClaim?: boolean } = {},
   ): Promise<{ started: boolean; resource: string; message: string }> {
     const shop = await this.shops.get();
 
@@ -1221,12 +1225,25 @@ export class SyncService {
       this.log.warn(`${resource} was left RUNNING since ${since?.toISOString()} — restarting it`);
     }
 
-    await query(
-      `INSERT INTO sd_sync_state (shop_id, resource, last_run_at, status)
-       VALUES ($1,$2, now(), 'RUNNING')
-       ON CONFLICT (shop_id, resource) DO UPDATE
-         SET last_run_at = now(), status = 'RUNNING', error = NULL`,
-      [shop.id, resource]);
+    /* Some jobs take this row for themselves, atomically, because they must:
+       `backfill()` claims it with one conditional UPDATE so that two processes
+       -- the API and the worker, or two API instances -- cannot both start a
+       bulk export. Marking it RUNNING here as well would be that job's second
+       claimant, and it would lose to the first: the row it reads is the row
+       this line just wrote, RUNNING and a millisecond old, so the conditional
+       UPDATE matches nothing and the job refuses itself with "a backfill is
+       already running". Leave the row alone and let the job claim it. The
+       check above still turns a double-press away; a genuine race past it is
+       settled by the job's own claim, which is the only thing that can settle
+       it across processes. */
+    if (!opts.ownClaim) {
+      await query(
+        `INSERT INTO sd_sync_state (shop_id, resource, last_run_at, status)
+         VALUES ($1,$2, now(), 'RUNNING')
+         ON CONFLICT (shop_id, resource) DO UPDATE
+           SET last_run_at = now(), status = 'RUNNING', error = NULL`,
+        [shop.id, resource]);
+    }
 
     /* Deliberately not awaited. The catch is what keeps a failure from becoming
        an unhandled rejection, and what makes sure the row stops saying RUNNING. */
@@ -1237,6 +1254,13 @@ export class SyncService {
         this.log.log(`${label}: finished, ${n} records`);
       } catch (e: any) {
         const message = e?.message ?? String(e);
+        /* A conflict means somebody else holds the row. Writing the outcome
+           would overwrite their RUNNING with our ERROR and leave a live job
+           looking dead, so report it and leave the row to its owner. */
+        if (e instanceof ConflictException) {
+          this.log.warn(`${label} not started: ${message}`);
+          return;
+        }
         await this.markSync(resource, 0, message).catch(() => undefined);
         this.log.error(`${label} failed: ${message}`);
       }
@@ -1512,8 +1536,10 @@ export class SyncController {
        uncaught into "Something went wrong", which for an operator-triggered
        action is the least useful thing it could say -- the reason a bulk export
        was refused is nearly always specific and actionable. */
+    /* `ownClaim`: the backfill takes `orders_backfill` for itself. See
+       startDetached -- claiming it here as well makes the job refuse itself. */
     return this.sync.startLongJob('orders_backfill', 'Order backfill',
-      () => this.sync.backfill(body?.since));
+      () => this.sync.backfill(body?.since), { ownClaim: true });
   }
 
   /** Register the webhook subscriptions with Shopify. Needs a public HTTPS
