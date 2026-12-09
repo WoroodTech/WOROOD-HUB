@@ -70,8 +70,8 @@ export function WarehouseApprovals({ view }: {
         <div>
           <h1 className="pagehead__title">Warehouse approvals</h1>
           <p className="pagehead__sub">
-            Changes to the ledger somebody has asked for. Approving one writes
-            it to the sheet.
+            Changes to the ledger somebody has asked for. Approving one
+            applies it.
           </p>
         </div>
       </header>
@@ -157,10 +157,10 @@ export function WarehouseApprovals({ view }: {
 
           {r.kind === 'DELETE' ? (
             <p className="muted whappr__note">
-              The row stays in the sheet with its quantities cleared. Removing
-              it outright would shift every row below by one, and every other
-              request waiting on a row number would then point at the wrong
-              movement.
+              The row stays in the ledger with its quantities cleared.
+              Removing it outright would shift every row below by one, and
+              every other request waiting on a row number would then point at
+              the wrong movement.
             </p>
           ) : null}
 

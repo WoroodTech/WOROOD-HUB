@@ -17,7 +17,7 @@
 import { readQuantities } from '../src/modules/warehouse/migration/backfill-ledger';
 import { isoDay, dateOrderOf } from
   '../src/modules/warehouse/migration/investigate-legacy-tabs';
-import { normaliseWorkshopStatus } from '../src/modules/warehouse/sheets/tabs';
+import { normaliseWorkshopStatus } from '../src/modules/warehouse/domain';
 
 let pass = 0, fail = 0;
 const failures: string[] = [];
@@ -76,7 +76,7 @@ section('Quantity cells, read against their sign (0074)');
 
 /* ================================================== date ordering === */
 /*
- * The defect this exists for: `parseSheetDate` tries `dd/LL/yyyy` first, so
+ * The defect this exists for: `parseLedgerDate` tries `dd/LL/yyyy` first, so
  * `12/1/2026` became 12 January. The Real ledger writes dates month-first,
  * which makes it 1 December — a movement filed eleven months early, on 8,660
  * rows where nothing in the cell itself says which way round it is.
@@ -115,7 +115,7 @@ section('Which way round a tab writes its slash dates');
 
 section('The three dash spellings the Real workbook uses');
 {
-  /* 29,291 ledger rows, and every Workshop and roll date. `parseSheetDate`
+  /* 29,291 ledger rows, and every Workshop and roll date. `parseLedgerDate`
      reads none of them, which is why every job-order date was null. */
   check('3-Jan-2026', isoDay('3-Jan-2026').day === '2026-01-03',
     String(isoDay('3-Jan-2026').day));

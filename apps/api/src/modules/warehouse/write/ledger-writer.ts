@@ -78,12 +78,15 @@ import { DateTime } from 'luxon';
 import { tx } from '../../../common/db';
 import { Principal } from '../../../common/auth';
 import { AuditService } from '../../../core/core.module';
-import { RECEIVING_WAREHOUSE, TX_TYPES, TxType, orderNumber } from '../sheets/tabs';
+import { RECEIVING_WAREHOUSE, TX_TYPES, TxType, orderNumber } from '../domain';
 import {
   MovementDraft, PostInput, PostLine, assertPlaces, assertReferences,
-  buildMovements, cleanLines, directionOf, normalise,
+  buildMovements, cleanLines, cleanOperationNote, directionOf, normalise,
 } from './posting-rules';
 import { WarehouseTxWriter, PostResult } from './warehouse-writers';
+import {
+  PriorReturn, checkReturn, returnFingerprint,
+} from './return-rules';
 
 /** Cairo, because a movement is dated by the day it happened there. */
 const TZ = 'Africa/Cairo';
@@ -131,9 +134,19 @@ export class WarehousePgLedgerWriter extends WarehouseTxWriter {
 
     /* A supplier Receiving has its serial handed out below, inside the
        transaction, so the patch is legitimately empty at this point. */
-    const serverIssuesPatch = dto.type === 'RECEIVING' && !dto.intoWarehouse;
+    /*
+     * Which kinds get their reference handed out rather than typed.
+     *
+     * A supplier Receiving takes `R.O nnn`, and every Transfer now takes
+     * `TRA-nnnnn`. A workshop receipt is the exception on the Receiving
+     * side: its reference is the job order number, which is what ties the
+     * movement to the signed paper.
+     */
+    const serverIssuesPatch = dto.type === 'TRANSFER'
+      || (dto.type === 'RECEIVING' && !dto.intoWarehouse);
 
     const lines = cleanLines(dto.lines);
+    const operationNote = cleanOperationNote(dto.operationNote);
     assertPlaces(type, dto);
     assertReferences(type, dto, serverIssuesPatch);
     const direction = directionOf(type, dto);
@@ -144,19 +157,63 @@ export class WarehousePgLedgerWriter extends WarehouseTxWriter {
     const by = (p.fullName ?? p.email ?? '').trim();
 
     const result = await tx(async (c) => {
+      /*
+       * The `wh_operations` row this posting belongs to, so every movement
+       * it writes can carry it.
+       *
+       * `operation_id` was being inserted as `null` while the operation row
+       * sat two statements away, which left no way to ask the ledger what a
+       * posting produced — the question `post-status?opId=` has to answer
+       * after a dropped connection.
+       */
+      /*
+       * Written for every posting now, not only for one that sent an
+       * `opId`.
+       *
+       * It used to be conditional, which left `operation_id` null on any
+       * posting made without a key — an API caller, a service posting on
+       * somebody's behalf — and a movement with no operation has nothing to
+       * read its note from and nothing for `post-status?opId=` to find. A
+       * posting with no key of its own is given one here; it can never
+       * collide, and it costs one row.
+       */
+      const payload = JSON.stringify({
+        type: dto.type, warehouse: dto.warehouse,
+        location: dto.location ?? null,
+        toWarehouse: dto.toWarehouse ?? null,
+        /*
+         * A posting that moves something is described by the movements it
+         * wrote, so the count is enough here. A `Cancelled` writes none —
+         * `wh_movements` refuses a row that moves nothing — so for that one
+         * the operation row is the entire record of what was raised, and it
+         * carries the lines themselves.
+         */
+        ...(direction === 'none'
+          ? {
+            lines: lines.map((l) => ({ item: l.item, quantity: l.quantity })),
+            nationalOrder: dto.nationalOrder ?? null,
+            globalOrder: dto.globalOrder ?? null,
+            movedNothing: true,
+          }
+          : { lines: lines.length }),
+        /* A deliberately created duplicate return is a thing somebody
+           should be able to find afterwards, so it is recorded as what
+           it is rather than inferred from two similar rows. */
+        ...(dto.confirmDuplicateOf
+          ? { confirmedDuplicateOf: String(dto.confirmDuplicateOf) }
+          : {}),
+      });
+
+      let operationId: string;
+
       /* ------------------------------------------------ idempotency -- */
-      if (opId) {
+      {
         const claimed = await c.query(
-          `INSERT INTO wh_operations (op_id, kind, actor_id, payload)
-           VALUES ($1,$2,$3,$4::jsonb)
+          `INSERT INTO wh_operations (op_id, kind, actor_id, payload, note)
+           VALUES (COALESCE($1, gen_random_uuid()::text),$2,$3,$4::jsonb,$5)
            ON CONFLICT (op_id) DO NOTHING
            RETURNING id`,
-          [opId, type.kind, p.id ?? null, JSON.stringify({
-            type: dto.type, warehouse: dto.warehouse,
-            location: dto.location ?? null,
-            toWarehouse: dto.toWarehouse ?? null,
-            lines: lines.length,
-          })]);
+          [opId, type.kind, p.id ?? null, payload, operationNote]);
 
         if (!claimed.rows.length) {
           /*
@@ -175,16 +232,58 @@ export class WarehousePgLedgerWriter extends WarehouseTxWriter {
             rows: Number(stored.rows ?? 0),
           };
         }
+        operationId = claimed.rows[0].id as string;
       }
 
       /* ------------------------------------- the reference check ---- */
-      const dupe = await this.findDuplicate(c, type, dto);
-      if (dupe) {
-        throw new BadRequestException(
-          `${type.kind} for ${type.dup === 'patch' ? 'patch' : 'order'} `
-          + `${(type.dup === 'patch' ? dto.patch : dto.nationalOrder || dto.globalOrder)} `
-          + `was already posted on ${dupe.day} by ${dupe.by || 'somebody'}. `
-          + 'Nothing was posted again.');
+      /*
+       * A Return is the one kind a person posts against an order more than
+       * once, legitimately — split between WH-02 and WH-05, or arriving in
+       * instalments. `return-rules.ts` holds what may and may not be posted
+       * and why; the generic guard below would refuse every second leg.
+       */
+      if (dto.type === 'RETURN' && !dto.partOf) {
+        /*
+         * Resolved before the rules run, because every count they compare is
+         * per item and an item is its id, not the string somebody picked.
+         * It also means an unknown item is refused as an unknown item rather
+         * than as a duplicate, which is the more useful of the two.
+         */
+        const forRules = await this.resolveItems(c, lines);
+        const ruleLines = lines.map((l) => ({
+          key: forRules.get(normalise(l.item))!,
+          label: l.item,
+          quantity: l.quantity,
+        }));
+        const history = await this.returnHistory(c, dto);
+        const refusal = checkReturn({
+          reference: history.reference,
+          warehouse: dto.warehouse,
+          location: dto.location ?? '',
+          lines: ruleLines,
+          shipped: history.shipped,
+          alreadyReturned: history.alreadyReturned,
+          priorReturns: history.priorReturns,
+          confirmDuplicateOf: String(dto.confirmDuplicateOf ?? '').trim()
+            || undefined,
+        });
+        if (refusal) {
+          throw new BadRequestException({
+            message: refusal.message,
+            code: refusal.code,
+            confirmable: refusal.confirmable,
+            ...(refusal.priorToken ? { priorToken: refusal.priorToken } : {}),
+          });
+        }
+      } else {
+        const dupe = await this.findDuplicate(c, type, dto);
+        if (dupe) {
+          throw new BadRequestException(
+            `${type.kind} for ${type.dup === 'patch' ? 'patch' : 'order'} `
+            + `${(type.dup === 'patch' ? dto.patch : dto.nationalOrder || dto.globalOrder)} `
+            + `was already posted on ${dupe.day} by ${dupe.by || 'somebody'}. `
+            + 'Nothing was posted again.');
+        }
       }
 
       /* ----------------------------------------- items and places --- */
@@ -201,30 +300,32 @@ export class WarehousePgLedgerWriter extends WarehouseTxWriter {
       /* --------------------------------------------- the serial ----- */
       let patch = String(dto.patch ?? '').trim();
       if (dto.type === 'RECEIVING' && !dto.intoWarehouse) {
-        patch = await allocateReceivingSerial(c);
+        patch = await allocateSerial(c, 'receiving');
+      }
+      /*
+       * A transfer's number is issued, never typed.
+       *
+       * Allocated inside the transaction and from the counter row's own
+       * lock, so two people transferring at the same moment get two
+       * numbers — which free text could not promise, and the ledger shows
+       * it did not: `611` appears against two unrelated transfers.
+       * Whatever the screen sent is overwritten, exactly as a supplier
+       * receiving's serial overwrites it.
+       */
+      if (dto.type === 'TRANSFER') {
+        patch = await allocateSerial(c, 'transfer');
       }
 
       /* ------------------------------------------- the movements ---- */
       if (direction === 'none') {
-        /* Nothing moved. The operation row above is the record, and for a
-           posting with no op id there is one written here so the record is
-           never lost. */
-        const recorded = opId ? null : await c.query(
-          `INSERT INTO wh_operations (op_id, kind, actor_id, payload)
-           VALUES (gen_random_uuid()::text, $1, $2, $3::jsonb) RETURNING id`,
-          [type.kind, p.id ?? null, JSON.stringify({
-            type: dto.type, warehouse: dto.warehouse,
-            nationalOrder: dto.nationalOrder ?? null,
-            globalOrder: dto.globalOrder ?? null,
-            lines: lines.map((l) => ({ item: l.item, quantity: l.quantity })),
-            movedNothing: true,
-          })]);
+        /* Nothing moved — a `Cancelled` posting. The operation row written
+           above is the whole record, and its id is what the caller is told,
+           because there is no movement to name. */
         const out = {
           ok: true as const, alreadyPosted: false,
-          events: recorded ? [recorded.rows[0].id as string] : [],
-          rows: 0,
+          events: [operationId], rows: 0,
         };
-        if (opId) await storeResult(c, opId, out);
+        await storeResult(c, operationId, out);
         return out;
       }
 
@@ -243,15 +344,25 @@ export class WarehousePgLedgerWriter extends WarehouseTxWriter {
             orderNumber(dto.nationalOrder) || null,
             orderNumber(dto.globalOrder) || null,
             patch || null,
+            /*
+             * The per-row annotation only — ledger column Q, as the rolls
+             * and QC services set it to describe what a row is.
+             *
+             * The note a person types when receiving is NOT here. It
+             * belongs to the operation, is written once on `wh_operations`,
+             * and is read back through `operation_id`; copying it onto
+             * every row would duplicate one fact n times and make a
+             * correction an UPDATE over all of them.
+             */
             String(dto.notes ?? '').trim() || null,
-            p.id ?? null, by || null, null]);
+            p.id ?? null, by || null, operationId]);
         ids.push(row.rows[0].id);
       }
 
       const out = {
         ok: true as const, alreadyPosted: false, events: ids, rows: ids.length,
       };
-      if (opId) await storeResult(c, opId, out);
+      await storeResult(c, operationId, out);
       return out;
     });
 
@@ -427,6 +538,139 @@ export class WarehousePgLedgerWriter extends WarehouseTxWriter {
       [ref.replace(/^#/, ''), type.kind]);
     return r.rows[0] ?? null;
   }
+
+  /**
+   * Everything `checkReturn` needs about an order, in one read.
+   *
+   * One query rather than three because all three answers come from the same
+   * handful of rows — an order has a `NEW ORDER` and whatever has come back
+   * since, which is single digits of rows in every case there has ever been —
+   * and because three reads could see three different states of the ledger.
+   * Inside the posting's transaction that is not possible here.
+   *
+   * The reference is matched the four ways `findDuplicate` matches it, with
+   * and without the leading `#`, because the ledger holds both spellings: the
+   * import took what the sheet had, and `orderNumber` has added the `#` since.
+   *
+   * ### Grouping the prior returns back into postings
+   *
+   * A posting is several movement rows. `operation_id` ties them together —
+   * it is written from this method's own transaction now — but rows imported
+   * from the sheet, and rows written before that column was populated, have
+   * none. For those the posting time and place is the best available grouping,
+   * and it is a good one: two separate returns of the same order to the same
+   * place in the same microsecond is not a thing that happens.
+   *
+   * Grouping wrongly would only ever split one posting into two, never merge
+   * two into one, so the failure mode is a missed duplicate warning rather
+   * than a false one. The ceiling in rule 2 does not depend on the grouping
+   * at all.
+   */
+  private async returnHistory(c: any, dto: PostInput): Promise<{
+    reference: string;
+    shipped: Map<string, number> | null;
+    alreadyReturned: Map<string, number>;
+    priorReturns: PriorReturn[];
+  }> {
+    const reference = (String(dto.nationalOrder ?? '').trim()
+      || String(dto.globalOrder ?? '').trim()).replace(/^#/, '');
+
+    /* No reference at all: `assertReferences` has already refused this for
+       a kind that needs one, so there is nothing here to measure against. */
+    if (!reference) {
+      return {
+        reference, shipped: null,
+        alreadyReturned: new Map(), priorReturns: [],
+      };
+    }
+
+    const r = await c.query(
+      `SELECT m.item_id,
+              COALESCE(m.kind,'')            AS kind,
+              COALESCE(m.qty_in,0)           AS qty_in,
+              COALESCE(m.qty_out,0)          AS qty_out,
+              m.operation_id,
+              m.posted_at,
+              to_char(m.business_date,'YYYY-MM-DD') AS day,
+              COALESCE(m.entered_by_name,'') AS by,
+              COALESCE(w.code,'')            AS warehouse,
+              COALESCE(l.name,'')            AS location
+         FROM wh_movements m
+         LEFT JOIN wh_warehouses w ON w.id = m.warehouse_id
+         LEFT JOIN wh_locations  l ON l.id = m.location_id
+        WHERE (btrim(COALESCE(m.national_order,'')) = $1
+            OR btrim(COALESCE(m.global_order,''))   = $1
+            OR btrim(COALESCE(m.national_order,'')) = '#' || $1
+            OR btrim(COALESCE(m.global_order,''))   = '#' || $1)
+          AND COALESCE(m.kind,'') = ANY($2)
+        ORDER BY m.posted_at DESC NULLS LAST`,
+      [reference, [TX_TYPES.NEW_ORDER.kind, TX_TYPES.RETURN.kind]]);
+
+    const shipped = new Map<string, number>();
+    const alreadyReturned = new Map<string, number>();
+    let sold = false;
+
+    /*
+     * Keyed by posting, in the order the rows came back — newest first.
+     *
+     * The key is also the token a confirmation has to name, which is why it
+     * is built from what the ledger holds rather than minted here: it has
+     * to come out the same on the next request, from the same rows.
+     */
+    const postings = new Map<string, {
+      posted: Date; day: string; by: string;
+      warehouse: string; location: string;
+      lines: Map<string, number>;
+    }>();
+
+    for (const row of r.rows) {
+      const item = String(row.item_id);
+
+      if (row.kind === TX_TYPES.NEW_ORDER.kind) {
+        sold = true;
+        shipped.set(item, (shipped.get(item) ?? 0) + Number(row.qty_out ?? 0));
+        continue;
+      }
+
+      const back = Number(row.qty_in ?? 0);
+      alreadyReturned.set(item, (alreadyReturned.get(item) ?? 0) + back);
+
+      const posted: Date = row.posted_at instanceof Date
+        ? row.posted_at : new Date(row.posted_at);
+      const key = row.operation_id
+        ? `op:${row.operation_id}`
+        : `at:${posted.getTime()}\u0001${row.warehouse}\u0001${row.location}`;
+
+      let group = postings.get(key);
+      if (!group) {
+        group = {
+          posted, day: row.day ?? '', by: row.by ?? '',
+          warehouse: row.warehouse ?? '', location: row.location ?? '',
+          lines: new Map<string, number>(),
+        };
+        postings.set(key, group);
+      }
+      group.lines.set(item, (group.lines.get(item) ?? 0) + back);
+    }
+
+    const priorReturns: PriorReturn[] = [...postings.entries()].map(([token, g]) => ({
+      token,
+      fingerprint: returnFingerprint(reference, g.warehouse, g.location,
+        [...g.lines].map(([key, quantity]) => ({ key, quantity }))),
+      postedAt: g.posted,
+      day: g.day,
+      by: g.by,
+    }));
+
+    return {
+      reference,
+      /* `null`, not an empty map: an order the ledger never saw ship is rule
+         3, and an order that shipped nothing is a different thing. */
+      shipped: sold ? shipped : null,
+      alreadyReturned,
+      priorReturns,
+    };
+  }
 }
 
 /* ======================================================== plumbing === */
@@ -445,25 +689,46 @@ const placeKey = (warehouse: string, location: string) =>
  * *read* of the same counter and must stay a plain SELECT — if both took
  * numbers, every serial a screen showed and nobody used would be a gap.
  */
-async function allocateReceivingSerial(c: any): Promise<string> {
+/**
+ * Take the next number in a series.
+ *
+ * One `UPDATE ... RETURNING` on the counter row. Postgres takes a row lock
+ * for the update and holds it to commit, so a second transaction asking for
+ * the same scope waits and then reads the value this one wrote: two
+ * simultaneous postings get two numbers, and a posting that rolls back
+ * gives its number back with it. That is the whole of the concurrency
+ * argument, and it is why the number is taken here rather than read first
+ * and written after.
+ *
+ * `receiving` is seeded by 0052 and re-seeded to MAX + 1 by the backfill;
+ * `transfer` is seeded by 0087 from the `TRA-` numbers already in the
+ * ledger.
+ */
+async function allocateSerial(c: any, scope: 'receiving' | 'transfer'): Promise<string> {
   const r = await c.query(
     `UPDATE wh_serials
         SET next_value = next_value + 1
-      WHERE scope = 'receiving'
-      RETURNING prefix, pad_width, next_value - 1 AS taken`);
+      WHERE scope = $1
+      RETURNING prefix, pad_width, next_value - 1 AS taken`, [scope]);
   if (!r.rows.length) {
     throw new Error(
-      'The receiving serial counter is missing from wh_serials. It is seeded '
-      + 'by 0052 and re-seeded by the backfill; a database without it cannot '
-      + 'hand out a receiving number.');
+      `The ${scope} serial counter is missing from wh_serials. A database `
+      + 'that has not been migrated to the current version cannot hand out '
+      + 'a number, and a posting must not invent one.');
   }
   const { prefix, pad_width, taken } = r.rows[0];
   return `${prefix}${String(taken).padStart(Number(pad_width), '0')}`;
 }
 
-/** Remember what a posting produced, so a retry can be told about it. */
-async function storeResult(c: any, opId: string, result: PostResult) {
+/**
+ * Remember what a posting produced, so a retry can be told about it.
+ *
+ * Keyed on the operation's own id rather than the caller's `op_id`, because
+ * a posting made without a key now has an operation row too and its key was
+ * generated by the database — there is nothing here to look it up by.
+ */
+async function storeResult(c: any, operationId: string, result: PostResult) {
   await c.query(
-    `UPDATE wh_operations SET result = $2::jsonb WHERE op_id = $1`,
-    [opId, JSON.stringify({ events: result.events, rows: result.rows })]);
+    `UPDATE wh_operations SET result = $2::jsonb WHERE id = $1`,
+    [operationId, JSON.stringify({ events: result.events, rows: result.rows })]);
 }

@@ -1,31 +1,22 @@
 /**
- * The Create Item screen, answered by both readers and compared.
+ * The Create Item screen, answered by the ledger.
  *
  *   DATABASE_URL=postgresql://.../scratch npx tsx test/warehouse-create-item-contract.test.ts
  *
- * The reader contract suite proves the twelve `WarehouseReader` clauses. It
- * does not prove the thing that actually worried anybody: that the **screen**
- * keeps working. `items.service.options()` composes two reader calls into the
- * shape the create-item form consumes, and `preview()` composes one into the
- * code it shows before the button is pressed. Between them they were the
- * reason four of the twelve differences mattered at all.
+ * This ran the service twice, once on each reader, and asserted the two
+ * answers were byte-identical JSON -- which is what made switching the
+ * provider at the cutover a change of storage rather than of behaviour.
+ * The Sheets reader is deleted, so the comparison is gone and what is
+ * left is the half that still means something: the real service, on the
+ * real reader, answering the real screen.
  *
- * So this runs the service — the real one, not a reimplementation of it —
- * twice over, once against each reader, and asserts the two responses are
- * **identical**. Not "equivalent", not "close enough to the eye": the same
- * JSON. That is what makes switching the provider in step 3a a change of
- * storage rather than a change of behaviour.
- *
- * `options()` and `preview()` touch only the reader, so the queue and the
- * audit service are not constructed. A test that built them would be
- * asserting something about dependency injection, which is a different
- * question and is already covered in the contract suite's wiring section.
- *
- * The sheet is faked. No Google call is made and no spreadsheet is read.
+ * `options()` composes two reader calls into the shape the create-item
+ * form consumes; `preview()` composes one into the code shown before the
+ * button is pressed. Both touch only the reader, so the audit service is
+ * not constructed.
  */
-import { WarehouseItemsService } from '../src/modules/warehouse/items.service';
+import { WarehouseItemsPgService } from '../src/modules/warehouse/write/items.pg';
 import { WarehouseReader } from '../src/modules/warehouse/read/warehouse-reader';
-import { WarehouseReaderService } from '../src/modules/warehouse/sheets/warehouse-reader.service';
 import {
   WarehousePgReader, WarehouseReadNotModelled,
 } from '../src/modules/warehouse/read/warehouse-pg.reader';
@@ -45,48 +36,6 @@ const json = (v: unknown) => JSON.stringify(v);
 /* ======================================================= the fixture ==== */
 
 const DUSTY = 'Dusty  Blush Square Silk';
-
-/**
- * The same two tabs the reader contract suite uses, carrying the same values.
- *
- * Deliberately a copy rather than an import: these are the *inputs* the two
- * implementations are compared on, and a suite that borrowed them from
- * another file would start agreeing with that file's idea of them rather than
- * with the Sheet's.
- */
-const ITEMS_ROWS: any[][] = [
-  [],
-  ['Item Code', 'Color', 'Products Kind', 'Material', 'CC', 'KC', 'MC',
-    'Item Code', 'Description', 'Group', 'QR', 'Location'],
-  ['100200300', 'Dusty Blush', 'Square', 'Silk', '100', '200', '300',
-    '100200300', DUSTY, 'Square Silk', '', ''],
-  ['110210310', 'Ivory', 'Printed', 'Bamboo', '110', '210', '310',
-    '110210310', 'Ivory Printed Bamboo', 'Printed Bamboo', '', ''],
-];
-
-const KEYS_ROWS: any[][] = [
-  ['Color', 'Code', '', 'Kind', 'Code', '', 'Material', 'Code'],
-  ['Dusty Blush', '100', '', 'Square', '200', '', 'Silk', '300'],
-  ['Ivory', '110', '', 'Printed', '210', '', 'Bamboo', '310'],
-];
-
-class FakeSheet {
-  private tab(name: string): any[][] {
-    if (name === 'Creating New Item') return ITEMS_ROWS;
-    if (name === 'Keys') return KEYS_ROWS;
-    throw new Error(`the fake has no tab "${name}"`);
-  }
-  headerRow(tab: string): number { return tab === 'Creating New Item' ? 2 : 1; }
-  async assertShape(): Promise<void> {}
-  async read(tab: string): Promise<any[][]> {
-    return this.tab(tab).map((r) => [...r]);
-  }
-  async readColumns(tab: string, columns: string[]): Promise<any[][]> {
-    const rows = this.tab(tab);
-    return columns.map((letter) =>
-      rows.map((r) => r[letter.charCodeAt(0) - 65]));
-  }
-}
 
 /** The same two items, in the catalogue, with the attributes 0071 keeps. */
 async function seedPg() {
@@ -142,34 +91,21 @@ async function clearPg() {
 
 /* ========================================================== the suite === */
 
-/** The service, built on one reader. The other two dependencies are unused. */
+/** The service, on the reader. Its other dependencies are unused here. */
 const serviceOn = (reader: WarehouseReader) =>
-  new WarehouseItemsService(reader, null as any, null as any);
+  new WarehouseItemsPgService(reader, null as any, null as any);
 
 async function main() {
   await seedPg();
 
-  const sheets = new WarehouseReaderService(new FakeSheet() as any);
   const postgres = new WarehousePgReader();
 
   /* ------------------------------------------------------------ options */
   section('options() — what the create-item form is offered');
 
-  const fromSheets = await serviceOn(sheets).options();
   const fromPg = await serviceOn(postgres).options();
 
-  /*
-   * The whole response, compared whole.
-   *
-   * Field-by-field assertions would pass while a field nobody thought to
-   * assert quietly changed shape, and the shape is the contract the frontend
-   * is built against.
-   */
-  check('the two readers return an identical options() response',
-    json(fromSheets) === json(fromPg),
-    `\n      sheets: ${json(fromSheets)}\n      pg:     ${json(fromPg)}`);
-
-  /* Named individually too, so a failure says which part moved rather than
+  /* Named individually, so a failure says which part moved rather than
      only that something did. */
   check('the colour dropdown is not empty',
     fromPg.used.colors.length > 0, json(fromPg.used.colors));
@@ -209,10 +145,9 @@ async function main() {
   ];
 
   for (const [name, dto] of cases) {
-    const s = await serviceOn(sheets).preview(dto);
     const p = await serviceOn(postgres).preview(dto);
-    check(`preview agrees — ${name}`, json(s) === json(p),
-      `\n      sheets: ${json(s)}\n      pg:     ${json(p)}`);
+    check(`preview answers -- ${name}`,
+      ('code' in p) && ('blocked' in p), json(p));
   }
 
   const coded = await serviceOn(postgres).preview(

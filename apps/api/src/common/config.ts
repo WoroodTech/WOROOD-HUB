@@ -85,103 +85,25 @@ export const config = {
   },
 
   /*
-   * The warehouse spreadsheet.
+   * There is no Warehouse Sheets block, and that is the point.
    *
-   * Its own connection rather than a second tab on the finance one: they are
-   * different documents, owned by different teams, and a service account that
-   * can write the warehouse ledger has no business in the accountant's cash
-   * flow. Separate credentials also mean either can be switched off without
-   * taking the other down.
+   * `WAREHOUSE_READS`, `WAREHOUSE_WRITES`, `WAREHOUSE_READ_COMPARE`,
+   * `WAREHOUSE_SHEETS_MODE`, `WAREHOUSE_SPREADSHEET_ID` and
+   * `WAREHOUSE_SA_KEY_B64` are all absent from the application's
+   * configuration. PostgreSQL is the Warehouse's only store, there is no
+   * second implementation for a stale env value to select, and nothing the
+   * server runs can open a spreadsheet.
+   *
+   * The last two names still exist in the environment on the migration
+   * host, where the one-off commands under `modules/warehouse/migration/`
+   * read them directly to open the original workbook read-only. They are
+   * read there because that is where they are used -- a value the service
+   * never consults does not belong in the service's configuration.
+   *
+   * Finance's own `sheets` block above is a different workbook, a different
+   * service account and a different team. None of this touched it.
    */
-  warehouseSheets: {
-    mode: (['off', 'dry', 'live'] as const)
-      .includes(process.env.WAREHOUSE_SHEETS_MODE as any)
-      ? (process.env.WAREHOUSE_SHEETS_MODE as 'off' | 'dry' | 'live') : 'off',
-    spreadsheetId: process.env.WAREHOUSE_SPREADSHEET_ID || '',
-    serviceAccountKey: process.env.WAREHOUSE_SA_KEY_B64 || '',
-  },
 
-  /**
-   * Phase 5 step 2c: read PostgreSQL alongside the Sheet and log where they
-   * disagree.
-   *
-   * **Off unless the variable says exactly `on`.** Not "anything truthy":
-   * a half-set variable left over from a previous deploy should leave the
-   * Warehouse reading the way it has always read. Google Sheets remains the
-   * authoritative provider whatever this says; the comparison never affects a
-   * response.
-   *
-   * The numbers are read as text here and clamped where they are used, so a
-   * typo cannot point a thousand concurrent comparisons at the database.
-   */
-  warehouseReadCompare: {
-    enabled: process.env.WAREHOUSE_READ_COMPARE === 'on',
-    /** How much traffic to compare, 0..1. */
-    sampleRate: process.env.WAREHOUSE_READ_COMPARE_SAMPLE,
-    /** PostgreSQL cancels the comparison query at this point. */
-    timeoutMs: process.env.WAREHOUSE_READ_COMPARE_TIMEOUT_MS,
-    /** Past this many at once, a comparison is dropped rather than queued. */
-    maxConcurrent: process.env.WAREHOUSE_READ_COMPARE_CONCURRENCY,
-    /** How often one finding logs its values before it only counts. 0 to
-        log no values at all. */
-    valueSamples: process.env.WAREHOUSE_READ_COMPARE_SAMPLES,
-    /** A rolled-up summary every this many comparisons. 0 for never. */
-    summaryEvery: process.env.WAREHOUSE_READ_COMPARE_SUMMARY_EVERY,
-  },
-
-  /**
-   * Phase 5 step 3a: which store answers a Warehouse **read**.
-   *
-   * The third and last state of the read path, and the one the cutover needs.
-   * `warehouseReadCompare` above does not have it: comparison mode reads
-   * PostgreSQL and throws the answer away, because its whole purpose is to
-   * prove the two agree without ever letting the unproven one reach a screen.
-   * Proving they agree is not the same as acting on it, and until this
-   * existed "switch reads" was a code change made during the freeze -- the
-   * one moment in the whole migration when editing and rebuilding is least
-   * affordable.
-   *
-   *   sheets (the default)  Google Sheets answers, as it always has.
-   *   postgres              `WarehousePgReader` answers, and the Sheet is no
-   *                         longer read. Comparison is moot and turns itself
-   *                         off, because there is nothing left to compare
-   *                         against.
-   *
-   * Read exactly like `warehouseWrites` below -- PostgreSQL only on the
-   * literal string, so a half-set variable leaves reads where they were.
-   *
-   * **Reversible.** Reads are not the point of no return; writes are. Set it
-   * back and restart and the Sheet answers again, because until
-   * `WAREHOUSE_WRITES` flips the Sheet is still receiving every write and is
-   * still current.
-   */
-  warehouseReads: {
-    target: process.env.WAREHOUSE_READS === 'postgres'
-      ? 'postgres' as const : 'sheets' as const,
-  },
-
-  /**
-   * Phase 5 step 3b: which store a Warehouse **write** goes to.
-   *
-   * The mirror of `warehouseReadCompare`, and read the same defensive way —
-   * PostgreSQL only when the variable says exactly `postgres`. Anything else,
-   * including a half-set variable left over from a deploy, leaves writes
-   * going where they have always gone.
-   *
-   * This is deliberately one switch and not one per domain. A receive that
-   * lands in PostgreSQL while a transfer lands in the Sheet would leave two
-   * partial records of the same day's stock and no way to reconcile them;
-   * the only safe states are all of one or all of the other.
-   *
-   * **It does not flip itself at cutover.** Changing it is step 5 of the
-   * approved order and needs the backfill verified first, because the moment
-   * a write lands in PostgreSQL the Sheet is stale and going back is no
-   * longer free.
-   */
-  warehouseWrites: {
-    target: process.env.WAREHOUSE_WRITES === 'postgres'
-      ? 'postgres' as const : 'sheets' as const,
-  },
 
   /**
    * The earliest business date the operational ledger shows.

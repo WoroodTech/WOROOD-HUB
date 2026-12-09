@@ -80,7 +80,7 @@ export function WarehouseDashboard() {
     staleTime: 30 * 60_000,
   });
 
-  if (tiles.isLoading) return <LoadingState label="Reading the warehouse sheet" />;
+  if (tiles.isLoading) return <LoadingState label="Reading the warehouse ledger" />;
   if (tiles.isError) {
     return <ErrorState error={tiles.error} onRetry={() => void tiles.refetch()} />;
   }
@@ -89,13 +89,12 @@ export function WarehouseDashboard() {
 
   return (
     <div className="page">
-      <SheetStatusBanner />
       {band ? <StockBandDialog band={band} onClose={() => setBand(null)} /> : null}
       <header className="pagehead">
         <div>
           <h1 className="pagehead__title">Warehouse</h1>
           <p className="pagehead__sub">
-            Everything here is read from the warehouse sheet, and counted the
+            Everything here is read from the warehouse ledger, and counted the
             same way it is there.
           </p>
         </div>
@@ -167,7 +166,7 @@ export function WarehouseDashboard() {
           <p className="muted" style={{ marginBlockStart: 0 }}>
             {t.negative} item{t.negative === 1 ? '' : 's'} across{' '}
             {t.negativePlaces} place{t.negativePlaces === 1 ? '' : 's'}, already
-            below zero in the sheet. Posting cannot take anything further down,
+            below zero in the ledger. Posting cannot take anything further down,
             but it cannot put these right either — they need an Open Balance or
             a count.
           </p>
@@ -282,54 +281,6 @@ export function WarehouseDashboard() {
          </>
        )}
     </div>
-  );
-}
-
-/* ------------------------------------------------------- sheet status -- */
-
-/**
- * Whether movements are actually reaching Scarves Inventory.
- *
- * Every movement is queued and sent by the warehouse worker. With the
- * connection off the queue holds, and because balances are computed from the
- * portal's own ledger they keep moving — so receiving raised WH-01 on this
- * dashboard and left no row in the sheet, with nothing anywhere to say why.
- *
- * Renders nothing while the sheet is live and the queue is clear, which is
- * almost always.
- */
-function SheetStatusBanner() {
-  const status = useQuery({
-    queryKey: ['warehouse', 'sheet-status'],
-    queryFn: () => api<{
-      mode: string; writing: boolean;
-      pending: number; failed: number; oldestPending: string | null;
-    }>('/warehouse/sheet-status'),
-    /* Cheap, and the answer changes when somebody fixes the server. */
-    refetchInterval: 60_000,
-  });
-
-  const s = status.data;
-  if (!s) return null;
-  if (s.writing && !s.pending && !s.failed) return null;
-
-  return (
-    <p className="notice notice--warn" role="status">
-      {!s.writing ? (
-        <>
-          <strong>Nothing is being written to Scarves Inventory.</strong>{' '}
-          The sheet connection is {s.mode === 'dry' ? 'in dry mode' : 'off'},
-          so movements are being kept and will go out once it is live.
-          Balances here are the portal's own and stay correct.
-        </>
-      ) : s.failed ? (
-        <><strong>{s.failed}</strong> movement{s.failed === 1 ? '' : 's'} could
-          not be written to the sheet.</>
-      ) : (
-        <><strong>{s.pending}</strong> movement{s.pending === 1 ? '' : 's'} waiting
-          to reach the sheet.</>
-      )}
-    </p>
   );
 }
 

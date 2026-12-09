@@ -17,7 +17,10 @@
 import { BadRequestException } from '@nestjs/common';
 import {
   RETURN_LOCATION, RETURN_WAREHOUSES, TxType, WAREHOUSE_LOCATIONS,
-} from '../sheets/tabs';
+} from '../domain';
+
+/** How much free text one posting's note may carry. */
+export const OPERATION_NOTE_MAX = 500;
 
 export interface PostLine {
   /** The item's description — what the ledger calls it. */
@@ -59,7 +62,28 @@ export interface PostInput {
   /** For `Shortage & Over`, which way it goes. */
   direction?: 'in' | 'out';
 
+  /**
+   * The per-row annotation, as the original ledger carried it.
+   *
+   * Column Q of `Scarves Inventory`, written straight onto every movement
+   * row this posting produces. The rolls and QC services set it to describe
+   * what a row *is* — `R000418 hand-back round 2` — which is a property of
+   * the row and not something a person typed. Untouched by the note below.
+   */
   notes?: string;
+
+  /**
+   * The optional note for the whole posting, entered once.
+   *
+   * Receiving is where it is asked for: a delivery arrives short, or comes
+   * in as a replacement, and that is one fact about the delivery however
+   * many items are on it. It is stored once on the `wh_operations` row and
+   * read back by every movement that operation produced — see migration
+   * 0086. Nothing copies it into the movement rows.
+   *
+   * Optional. A posting without one behaves exactly as it did before.
+   */
+  operationNote?: string;
 
   /**
    * The caller's own key for this posting.
@@ -69,6 +93,20 @@ export interface PostInput {
    * twice when the person presses the button again.
    */
   opId?: string;
+
+  /**
+   * The earlier Return this one is being declared different from.
+   *
+   * The `priorToken` a `DUPLICATE_RETURN` refusal came back with, handed
+   * straight back. It means "I have seen that posting and this is not it",
+   * and it is a token rather than a flag so that it goes stale the moment
+   * another identical Return is written — see `write/return-rules.ts`.
+   *
+   * It gets past the duplicate rule and nothing else. The quantity ceiling
+   * is not confirmable at all, because stock that was never sold cannot
+   * come back however sure anybody is.
+   */
+  confirmDuplicateOf?: string;
 
   /**
    * This posting is one leg of a larger operation that the module itself
@@ -129,6 +167,7 @@ export function cleanLines(lines: PostLine[] | undefined): PostLine[] {
 
     const key = item.toLowerCase();
     if (seen.has(key)) {
+      /* The same item twice on one posting is one movement. */
       out[seen.get(key)!].quantity += qty;
     } else {
       seen.set(key, out.length);
@@ -137,6 +176,22 @@ export function cleanLines(lines: PostLine[] | undefined): PostLine[] {
   }
 
   return out;
+}
+
+/**
+ * The posting's note, trimmed, or `null` when there is nothing to say.
+ *
+ * One note for the whole operation however many items it moves, so this is
+ * checked once here rather than per line.
+ */
+export function cleanOperationNote(value: unknown): string | null {
+  const note = String(value ?? '').trim();
+  if (!note) return null;
+  if (note.length > OPERATION_NOTE_MAX) {
+    throw new BadRequestException(
+      `The note is longer than ${OPERATION_NOTE_MAX} characters.`);
+  }
+  return note;
 }
 
 /**

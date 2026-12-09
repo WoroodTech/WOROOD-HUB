@@ -18,8 +18,27 @@ import { Icon } from '../components/Icon';
 import { ConfirmDialog } from '../components/Confirmdialog';
 import { ErrorState, LoadingState } from '../components/States';
 
-interface Line { item: string; quantity: number; onHand: number; known: boolean }
-interface PatchOrder { reference: string; scope: 'local' | 'global'; lines: Line[] }
+interface Line {
+  item: string; quantity: number; onHand: number; known: boolean;
+  /**
+   * The set this line came out of.
+   *
+   * Shopify sells `Cool Mint Bamboo Set`; the warehouse holds the scarf and
+   * the inner cap separately and has never had a shelf for the set. The
+   * server replaces a set line with its two components, so an invoice with
+   * two lines arrives here with four — and this is what says why.
+   */
+  fromSet?: string;
+  /** Why this line cannot be posted: a set with no components. */
+  problem?: string;
+}
+interface UnresolvedSet { set: string; sku: string; missing: string[] }
+interface PatchOrder {
+  reference: string;
+  scope: 'local' | 'global';
+  lines: Line[];
+  unresolvedSets?: UnresolvedSet[];
+}
 
 export function WarehouseNewOrders() {
   const qc = useQueryClient();
@@ -60,6 +79,10 @@ export function WarehouseNewOrders() {
   const pieces = orders.reduce(
     (n, o) => n + o.lines.reduce((m, l) => m + l.quantity, 0), 0);
   const unknown = orders.flatMap((o) => o.lines.filter((l) => !l.known));
+  /* Sets whose scarf or inner cap is not in the catalogue. The line is real
+     and still unpostable, so it is counted apart from the unknown ones. */
+  const blocked = orders.flatMap((o) =>
+    o.lines.filter((l) => !!l.problem).map((l) => ({ order: o.reference, line: l })));
 
   /*
    * What WH-02 would hold once the whole patch is taken.
@@ -179,6 +202,16 @@ export function WarehouseNewOrders() {
         </p>
       ) : null}
 
+      {blocked.length ? (
+        <p className="notice notice--warn" role="alert">
+          <Icon name="info" size={16} /> {blocked.length === 1
+            ? 'A set on this patch cannot be split:'
+            : `${blocked.length} sets on this patch cannot be split:`}{' '}
+          {blocked.map((b) => b.line.problem).slice(0, 2).join(' ')}
+          {blocked.length > 2 ? ' …' : ''}
+        </p>
+      ) : null}
+
       {shortfall.length ? (
         <p className="notice notice--warn" role="alert">
           <Icon name="info" size={16} /> WH-02 does not hold enough for the
@@ -234,7 +267,13 @@ export function WarehouseNewOrders() {
                     <td>
                       {l.item}
                       {!l.known ? (
-                        <small className="muted"> · not in the sheet</small>
+                        <small className="muted"> · not in the catalogue</small>
+                      ) : null}
+                      {l.fromSet ? (
+                        <small className="muted"> · from {l.fromSet}</small>
+                      ) : null}
+                      {l.problem ? (
+                        <small className="muted"> · this set has no components</small>
                       ) : null}
                     </td>
                     <td className="is-end mono">{l.quantity}</td>
@@ -253,10 +292,11 @@ export function WarehouseNewOrders() {
       {orders.length ? (
         <div className="modal__foot">
           <button type="button" className="notebtn"
-                  disabled={save.isPending || !!unknown.length || !!shortfall.length}
+                  disabled={save.isPending || !!unknown.length
+                    || !!blocked.length || !!shortfall.length}
                   onClick={() => setConfirming(true)}>
             {/* Named for what it does rather than for the mechanism: this
-                closes the patch, writes every order in it to the sheet and
+                closes the patch, writes every order in it to the ledger and
                 takes the stock. "Save" reads like something you could do
                 twice. */}
             {save.isPending
@@ -277,7 +317,7 @@ export function WarehouseNewOrders() {
         <ConfirmDialog
           title={`Save patch ${patch.data}?`}
           body={`${orders.length} order${orders.length === 1 ? '' : 's'}, `
-            + `${pieces} pieces out of WH-02. All of them go to the sheet `
+            + `${pieces} pieces out of WH-02. All of them go into the ledger `
             + 'together — this is the point at which stock moves.'}
           confirmLabel="Save the patch"
           busy={save.isPending}

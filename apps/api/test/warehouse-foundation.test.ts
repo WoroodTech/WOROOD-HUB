@@ -25,8 +25,8 @@ import {
   WAREHOUSES, RETIRED_WAREHOUSES, WAREHOUSE_LOCATIONS, WAREHOUSE_PURPOSE,
   RECEIVING_WAREHOUSE, WORKSHOP_RECEIVING_WAREHOUSE, WORKSHOP_GRADE_DESTINATIONS,
   RETURN_LOCATION, SELLABLE, ROLL_STATUS, ROLL_NEXT, JOB_STATUS,
-} from '../src/modules/warehouse/sheets/tabs';
-import { LOT_STATUS, LOT_NEXT } from '../src/modules/warehouse/stages.service';
+} from '../src/modules/warehouse/domain';
+import { LOT_STATUS, LOT_NEXT } from '../src/modules/warehouse/write/stage-rules';
 
 let pass = 0, fail = 0;
 const failures: string[] = [];

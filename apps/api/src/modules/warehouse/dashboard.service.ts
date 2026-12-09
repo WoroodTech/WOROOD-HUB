@@ -12,9 +12,9 @@
 import { Injectable } from '@nestjs/common';
 import { DateTime } from 'luxon';
 import { WarehouseReader } from './read/warehouse-reader';
-import { counts, WAREHOUSE_PURPOSE } from './sheets/tabs';
-import { parseSheetDate } from './sheets/parse-date';
-import { SELLABLE } from './sheets/tabs';
+import { counts, WAREHOUSE_PURPOSE } from './domain';
+import { parseLedgerDate } from './dates';
+import { SELLABLE } from './domain';
 
 const TZ = 'Africa/Cairo';
 
@@ -117,7 +117,7 @@ export class WarehouseDashboardService {
     const outByDay = new Map<string, number>();
 
     for (const m of movements) {
-      const d = parseSheetDate(m.date);
+      const d = parseLedgerDate(m.date);
       if (!d || d < since) continue;
       const key = d.toFormat('yyyy-LL-dd');
       if (m.stockIn) inByDay.set(key, (inByDay.get(key) ?? 0) + m.stockIn);

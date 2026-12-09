@@ -3687,6 +3687,18 @@ button, input, select, textarea { font: inherit; color: inherit; }
    asked for than it holds. */
 .whline__have.is-bad { color: var(--danger-ink, var(--danger)); font-weight: 550; }
 
+/* The posting's one note, under the items it describes. */
+.whnotefield { margin-block-start: 14px; }
+
+/* A movement's note in the item card. Long ones are cut, with the whole of it
+   on the row's `title`, so one wordy note cannot push the table sideways. */
+.whnote {
+  max-width: 22ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* An approval's reason, which is the first thing read. */
 .whappr__reason {
   margin: 0 0 12px;

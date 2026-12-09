@@ -108,20 +108,6 @@ export const ITEMS_SHAPE: Record<string, number> = {
   'Group': ITEMS.group,
 };
 
-/**
- * Where a piece has to be for the business to be able to sell it.
- *
- * WH-02's two shelves and nothing else: a piece in the workshop or with
- * quality is real stock but not stock anybody can promise a customer. Kept
- * here rather than in one service because the dashboard's tiles, the running
- * low list and the reports all have to agree about it — they each held their
- * own copy before, which is how a count and the list behind it could differ.
- */
-export const SELLABLE: Array<{ warehouse: string; location: string }> = [
-  { warehouse: 'WH-02', location: 'Local' },
-  { warehouse: 'WH-02', location: 'Global' },
-];
-
 /** The three coding tables an item's code is built from. */
 export const KEYS_TAB = 'Keys';
 export const KEYS = {
@@ -151,144 +137,6 @@ export const ROLLS_REGISTER_SHAPE: Record<string, number> = {
   'Roll ID': 0, 'Roll Code': 1, 'CTN': 3, 'Meters': 4,
   'Status': 7, 'Operation Order': 11,
 };
-
-/**
- * The six states a roll can be in — spelled the way the sheet spells them.
- *
- * These are not names we get to choose. Column H of `Rolls Register` is
- * written by the Apps Script with exactly these words, and the register
- * holds years of rows carrying them. The portal had invented its own set
- * ('Received' for `In stock`, 'Issued'/'Reported' for `At workshop`), which
- * reads the same to a person and matches nothing to a filter: the plan
- * screen asked for 'Received' against a register full of `In stock` and got
- * an empty table, and the status chips counted every roll in All and none
- * anywhere else.
- */
-export const ROLL_STATUS = [
-  'In stock', 'Planned', 'Handed over', 'At workshop',
-  'Delivered', 'Closed',
-] as const;
-export type RollStatus = (typeof ROLL_STATUS)[number];
-
-/**
- * What may follow what.
- *
- * The Apps Script checks these one at a time, at each entry point. Written
- * out as a map, an impossible move is a lookup rather than a condition
- * somebody has to remember to add when a new step appears.
- */
-export const ROLL_NEXT: Record<RollStatus, RollStatus[]> = {
-  'In stock': ['Planned', 'Handed over'],
-  Planned: ['Handed over', 'In stock'],
-  /*
-   * Handed over, and not yet started.
-   *
-   * The warehouse gives rolls to the workshop on one paper (W.R 002) with
-   * no job order on it — the workshop assigns J.O 001 when it picks a roll
-   * up, which is the Apps Script's own comment on `rlIssue_`. Without this
-   * state the portal demanded a job order from the warehouse at handover,
-   * so the warehouse was inventing numbers for work it does not do and the
-   * workshop had no step of its own to take.
-   */
-  'Handed over': ['At workshop'],
-  /* Production is reported batch by batch, and the roll stays at the
-     workshop the whole time: 'Reported' lives on the batch, never here. */
-  'At workshop': ['Delivered'],
-  Delivered: ['Closed'],
-  Closed: [],
-};
-
-/**
- * The words the portal used to write, and what each one meant.
- *
- * Rows written by the portal before the vocabulary was corrected are still
- * in the register, so reading has to understand both. Writing only ever
- * uses the sheet's words, which is how the old spellings die out.
- */
-const ROLL_STATUS_ALIASES: Record<string, RollStatus> = {
-  'received': 'In stock',
-  'in stock': 'In stock',
-  'instock': 'In stock',
-  'planned': 'Planned',
-  'handed over': 'Handed over',
-  'handedover': 'Handed over',
-  'issued': 'At workshop',
-  'reported': 'At workshop',
-  'at workshop': 'At workshop',
-  'atworkshop': 'At workshop',
-  'delivered': 'Delivered',
-  'closed': 'Closed',
-};
-
-/**
- * One roll status, as the portal should see it.
- *
- * Anything the sheet holds that is none of the six comes back unchanged
- * rather than being forced into the nearest one: a row somebody typed by
- * hand is a row to show and ask about, not a row to quietly relabel.
- */
-export function normaliseRollStatus(value: unknown): string {
-  const raw = String(value ?? '').trim();
-  if (!raw) return '';
-  return ROLL_STATUS_ALIASES[raw.toLowerCase()] ?? raw;
-}
-
-/**
- * A job order's three states, in the sheet's words.
- *
- * `Rolls Workshop` column O holds `At workshop` while production runs,
- * `Delivered` once the warehouse has closed it, and `Closed` after a
- * manager reviews it. There is no 'Issued' and no 'Reported' — the portal
- * asked for both, which is why Reconciliation's "At workshop" chip counted
- * nothing while All counted everything.
- */
-/*
- * The five a job order can be in, in the order it passes through them.
- *
- * `Waiting` and `Finishing` are the Real workbook's own two, written in
- * Arabic in `Workshop` column O -- منتظر للدخول في التصنيع and
- * تم التصنيع و منتظر التاج, 8 job orders and 1. They were added in 0075 for
- * the same reason 0052 made this a table rather than a CHECK: a status word
- * the business writes and the application does not know becomes a filter
- * that matches nothing and a screen that looks like an empty workshop.
- *
- * `normaliseWorkshopStatus` above is what turns the Arabic into these.
- */
-export const JOB_STATUS = [
-  'Waiting', 'At workshop', 'Finishing', 'Delivered', 'Closed',
-] as const;
-export type JobStatus = (typeof JOB_STATUS)[number];
-
-const JOB_STATUS_ALIASES: Record<string, JobStatus> = {
-  'issued': 'At workshop',
-  'reported': 'At workshop',
-  'at workshop': 'At workshop',
-  'atworkshop': 'At workshop',
-  'in production': 'At workshop',
-  'delivered': 'Delivered',
-  'closed': 'Closed',
-};
-
-export function normaliseJobStatus(value: unknown): string {
-  const raw = String(value ?? '').trim();
-  if (!raw) return '';
-  return JOB_STATUS_ALIASES[raw.toLowerCase()] ?? raw;
-}
-
-/* ================================ the Real workbook's own rolls tabs ====== */
-/*
- * Two tabs the extractor's list never had, because the list was built from
- * what the application writes and these are what the business keeps.
- *
- * `Rolls Register`, `Rolls Workshop` and the rest above exist only in the
- * Test copy, where the application created them. The Real workbook -- the one
- * the backfill reads -- has carried the same cycle in these two since before
- * the portal existed: `Rolls Inventory`, a metres ledger, and `Workshop`, one
- * row per job order.
- *
- * They are read, never written. Nothing in the running module writes to the
- * Real workbook, and these maps exist for the transform.
- */
 
 export const ROLLS_LEDGER_TAB = 'Rolls Inventory';
 
@@ -385,62 +233,6 @@ export const WORKSHOP = {
 } as const;
 
 /**
- * The four states `Workshop` column G writes, in Arabic, and what each one
- * is in the vocabulary `wh_statuses` holds.
- *
- * Two of them had no code until 0075 added them. Folding `waiting to start`
- * into `At workshop` would have asserted that production had begun on nine
- * job orders the workbook says it had not, six of which have fabric issued
- * and are genuinely waiting and two of which have no fabric issued at all.
- *
- * Unknown words are returned unchanged, so the transform refuses them rather
- * than guessing. That is the whole point of a normaliser here.
- */
-const WORKSHOP_STATUS_ALIASES: Record<string, string> = {
-  'تم التسليم للمخزن': 'Delivered',
-  'تحت التشغيل': 'At workshop',
-  'منتظر للدخول في التصنيع': 'Waiting',
-  'تم التصنيع و منتظر التاج': 'Finishing',
-};
-
-export function normaliseWorkshopStatus(value: unknown): string {
-  const raw = String(value ?? '').trim().replace(/\s+/g, ' ');
-  if (!raw) return '';
-  return WORKSHOP_STATUS_ALIASES[raw] ?? raw;
-}
-
-/**
- * A QC hand-back round's status, as the stored blob actually spells it.
- *
- * `qc.service.ts` writes `Waiting`, `Confirmed` and `Recalled`, but the
- * `state` JSON in the live workbook holds `"done"` on rounds written by the
- * Apps Script before the portal existed. Reading the vocabulary off the
- * service alone therefore misses history — which is how the first QC
- * transform run came to reject every round it found.
- *
- * Unknown words are returned unchanged so the caller can refuse them. The
- * point of a normaliser is to fold spellings of the *same* status together,
- * never to turn an unrecognised one into a plausible guess.
- */
-const QC_ROUND_STATUS_ALIASES: Record<string, string> = {
-  waiting: 'Waiting',
-  pending: 'Waiting',
-  done: 'Confirmed',
-  confirmed: 'Confirmed',
-  complete: 'Confirmed',
-  completed: 'Confirmed',
-  recalled: 'Recalled',
-  cancelled: 'Recalled',
-  canceled: 'Recalled',
-};
-
-export function normaliseQcRoundStatus(value: unknown): string {
-  const raw = String(value ?? '').trim();
-  if (!raw) return 'Waiting';
-  return QC_ROUND_STATUS_ALIASES[raw.toLowerCase()] ?? raw;
-}
-
-/**
  * `Rolls Summury` — the roll catalogue, read only.
  *
  * Column A is the code and **column C** the name, and the Apps Script refuses
@@ -472,32 +264,6 @@ export const ROLLS_CATALOGUE = {
   codeHeader: 'sku code',
   nameHeader: 'roll sku',
 } as const;
-
-/**
- * `Rolls Settings` — the planning constants, one per row.
- *
- * Here rather than beside the service that owns it: the rolls service needs
- * `unitsPerMeter` to work out what a roll should yield, and importing the
- * costing service for the tab's name made a cycle between the two files.
- * Nest cannot see through that, so it handed costing an undefined
- * dependency and refused to start — after a clean build, which is the part
- * that makes it hard to spot.
- */
-/**
- * An order number as the sheet writes it: with the hash.
- *
- * Shopify names orders `#10168` and that is what the ledger holds, but a
- * number typed by hand arrives either way — so `10168` and `#10168` ended
- * up in the same column as two different orders, and nothing that matched
- * on the text could find both.
- *
- * Blank stays blank: a movement with no order is not order `#`.
- */
-export function orderNumber(value: unknown): string {
-  const t = String(value ?? '').trim();
-  if (!t) return '';
-  return t.startsWith('#') ? t : `#${t}`;
-}
 
 export const SETTINGS_TAB = 'Rolls Settings';
 
@@ -661,18 +427,6 @@ export const PRINT_DOCS = {
   timesPrinted: 8, lastPrinted: 9, lastPrintedBy: 10,
 } as const;
 
-/** The kinds of paper, and the prefix each serial carries. */
-export const DOC_TYPES: Record<string, { label: string; prefix: string }> = {
-  QC_NOTE: { label: 'Quality note', prefix: 'Q.C' },
-  WQ_NOTE: { label: 'Workshop quality note', prefix: 'W.Q' },
-  /* `W.R`, as the Apps Script writes it — "internal warehouse handover
-     serial: W.R001, W.R002 ...". `Q.D` appears nowhere in the source, so a
-     handover raised here would have been numbered in a series the sheet has
-     never seen and nobody could match to a paper. */
-  HANDOVER: { label: 'Handover paper', prefix: 'W.R' },
-  PATCH: { label: 'Patch sheet', prefix: 'R.O' },
-};
-
 /** `Documents Register` — handover papers for a job order. */
 export const DOCS_REGISTER_TAB = 'Documents Register';
 export const DOCS_REGISTER = {
@@ -688,156 +442,6 @@ export const BATCH_COMMENTS = {
 } as const;
 
 /* ======================================== warehouses ====================== */
-
-/**
- * Which locations exist in which warehouse.
- *
- * The Apps Script reads this from the sheet's own data-validation rules and
- * falls back to a hardcoded list. HUB does the same, and this is the
- * fallback: the sheet is the authority on what exists, but a module that
- * cannot start because a validation rule was edited is worse than one that
- * starts with last known good.
- *
- * WH-01 and WH-03 have no sub-locations at all — that is not an omission.
- */
-export const WAREHOUSES = ['WH-01', 'WH-02', 'WH-03', 'WH-04', 'WH-05'] as const;
-
-/**
- * Warehouses the ledger still mentions but that are no longer counted.
- *
- * The sheet has 49,888 pieces across every name it has ever used; 45,161 of
- * those are in the five above. The rest sit in places that were retired —
- * an old transit location, a bazaar, warehouses numbered past five — and
- * counting them makes every total on the dashboard about four thousand
- * pieces too high.
- *
- * They are excluded from totals, not deleted: the rows are real history and
- * the item card still shows them, because somebody looking for a piece wants
- * to know it is in WH-06 rather than be told it does not exist.
- *
- * This list is the Apps Script's own `WH_HIDE`.
- */
-export const RETIRED_WAREHOUSES = new Set([
-  'WH-06', 'WH-07', 'WH-08', 'WH-09', 'BAZZAR', 'Global', 'WH-05 (Old Transit)',
-]);
-
-/** Whether a warehouse name counts towards a total. */
-export function counts(warehouse: string): boolean {
-  const w = String(warehouse ?? '').trim();
-  return !!w && !RETIRED_WAREHOUSES.has(w);
-}
-
-/**
- * What each warehouse is for.
- *
- * WH-01 is where everything received arrives — which is why Receiving does
- * not ask for a warehouse.
- */
-export const WAREHOUSE_PURPOSE: Record<string, string> = {
-  'WH-01': 'Receiving',
-  'WH-02': 'Sellable',
-  'WH-03': 'Store',
-  'WH-04': 'Workshop',
-  'WH-05': 'Quality',
-};
-
-/** Where a receiving lands, always. */
-export const RECEIVING_WAREHOUSE = 'WH-01';
-
-/**
- * Where pieces coming back from the workshop land, and where they go next.
- *
- * `rlPostStock_` in the Apps Script books a workshop receipt as one Receiving
- * into WH-03 followed by four Transfers out of it — grade A to the selling
- * shelf, Global to its own shelf beside it, B and C to the seconds warehouse.
- * WH-03 is a staging step rather than a destination: it exists so the total
- * the workshop handed over is one movement that can be matched against the
- * paper, before the grades go their separate ways.
- *
- * Not WH-01. That is where supplier deliveries land, and a workshop receipt
- * booked there is indistinguishable from fabric arriving on a lorry.
- */
-export const WORKSHOP_RECEIVING_WAREHOUSE = 'WH-03';
-
-/** Grade by grade, where a received piece belongs. */
-export const WORKSHOP_GRADE_DESTINATIONS = {
-  /** Grade A for the local market. */
-  localA: { warehouse: 'WH-02', location: 'Local' },
-  /** Grade A set aside for the global store — the same quality. */
-  globalA: { warehouse: 'WH-02', location: 'Global' },
-  gradeB: { warehouse: 'WH-04', location: 'B' },
-  gradeC: { warehouse: 'WH-04', location: 'C' },
-} as const;
-
-/**
- * Where a return may go.
- *
- * The Apps Script's rule: "A return goes to WH-02 or WH-05 only". WH-02 is
- * the shelf it goes back on sale from, WH-05 is where it waits to be looked
- * at. A return into the workshop or into receiving is stock nobody counts.
- */
-export const RETURN_WAREHOUSES = ['WH-02', 'WH-05'];
-
-/** Inside WH-05, a return always lands here — the Apps Script fixes it. */
-export const RETURN_LOCATION = 'Return Check';
-
-export const WAREHOUSE_LOCATIONS: Record<string, string[]> = {
-  'WH-01': [],
-  'WH-02': ['Local', 'Global'],
-  'WH-03': [],
-  'WH-04': ['B', 'C', 'Sewing', 'Hold for Revision', 'Photoshots'],
-  'WH-05': ['Worood Quality', 'Workshop Quality', 'Return Check'],
-};
-
-/* ======================================== movements ======================= */
-
-/**
- * The nine kinds the app posts.
- *
- * `Exchange` and `Composite SKUs` appear in the Apps Script's filter list and
- * in the sheet's dropdown, but no code writes either and the ledger's 34,000
- * rows contain none of them. They are filter options for historical rows, not
- * things the app creates, so they are not here.
- *
- * (`Update Credits` has three rows in the ledger and is in no list at all —
- * hand-entered, long ago. It reads fine and is never written.)
- *
- *   mode     what it does to stock
- *   ----     ---------------------
- *   out      leaves the warehouse
- *   in       arrives
- *   transfer leaves one place and arrives in another
- *   sel      the person chooses the direction
- *   none     no movement at all; the row records that something happened
- */
-export interface TxType {
-  kind: string;
-  mode: 'in' | 'out' | 'transfer' | 'sel' | 'none';
-  /** Needs an order number. */
-  order?: boolean;
-  /** Which reference identifies a duplicate: the order, or the patch. */
-  dup?: 'order' | 'patch';
-  /** A location must be given, not just a warehouse. */
-  locationRequired?: boolean;
-  /** Only somebody with warehouse.tx.manage may post it. */
-  managerOnly?: boolean;
-}
-
-export const TX_TYPES: Record<string, TxType> = {
-  NEW_ORDER: { kind: 'NEW ORDER', mode: 'out', order: true, dup: 'order' },
-  RETURN: { kind: 'Return', mode: 'in', order: true, dup: 'order', locationRequired: true },
-  CANCEL: { kind: 'Cancelled', mode: 'none', order: true, dup: 'order' },
-  RECEIVING: { kind: 'Receiving', mode: 'in', dup: 'patch' },
-  TRANSFER: { kind: 'Transfer', mode: 'transfer', dup: 'patch', locationRequired: true },
-  QUALITY: { kind: 'Quality Check', mode: 'out', locationRequired: true },
-  DEFECT: { kind: 'Defect', mode: 'in', locationRequired: true },
-
-  /* The two that can move a balance with no physical movement behind them. */
-  SHORTAGE: { kind: 'Shortage & Over', mode: 'sel', locationRequired: true, managerOnly: true },
-  OPENBAL: { kind: 'Open Balance', mode: 'in', locationRequired: true, managerOnly: true },
-};
-
-/* ============================ the rolls logs and reading tabs ============ */
 
 /**
  * `Rolls Events` — every action in the rolls cycle, append-only.
@@ -893,12 +497,41 @@ export const ROLLS_RECEIPTS_HEAD = [
   'Received By', 'Status', 'Note',
 ];
 
-/** How a roll's status reads to somebody looking at the tracker tab. */
-export const ROLL_STAGE_WORDS: Record<string, string> = {
-  'In stock': 'In warehouse',
-  Planned: 'Planned for workshop',
-  'Handed over': 'Handed to workshop',
-  'At workshop': 'At workshop',
-  Delivered: 'Complete — all received',
-  Closed: 'Complete — closed',
-};
+/* ============================= the workshop's two stage tabs ============ */
+
+/*
+ * These sat in `stages.service.ts` until that service was deleted with the
+ * rest of the Sheets runtime. They are tab names and column positions, so
+ * this is where they belong; `migration/transform.ts` is what still reads
+ * them. The lot statuses that sat beside them were never sheet shapes and
+ * are in `write/stage-rules.ts`.
+ */
+
+export const STAGES_TAB = 'Rolls Stages';
+export const LOTS_TAB = 'Rolls Lots';
+
+/** One row per job order: when cutting started, how many metres, when it ended. */
+export const STAGES = {
+  operationOrder: 0, cutStartAt: 1, cutStartBy: 2, cutMeters: 3, cutEndAt: 4,
+} as const;
+
+/** One row per lot of metres released from cutting. */
+export const LOTS = {
+  lot: 0, operationOrder: 1, meters: 2,
+  cutAt: 3, cutBy: 4,
+  productionQty: 5, sentAt: 6, sentBy: 7,
+  qualityCount: 8, qualityAt: 9, qualityBy: 10,
+  difference: 11, status: 12,
+  toWarehouseAt: 13, toWarehouseBy: 14, note: 15,
+} as const;
+
+/*
+ * The business vocabulary moved out.
+ *
+ * `TX_TYPES`, the warehouse list, the order-number helper and the status
+ * tables now live in `../domain`, where nothing has to import a module
+ * named after a spreadsheet to reach them. Re-exported here so the
+ * migration scripts -- the only readers this file has left -- go on
+ * importing what they always did.
+ */
+export * from '../domain';

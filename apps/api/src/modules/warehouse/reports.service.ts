@@ -13,8 +13,8 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { DateTime } from 'luxon';
 import { one, query } from '../../common/db';
 import { WarehouseReader } from './read/warehouse-reader';
-import { SELLABLE, counts } from './sheets/tabs';
-import { parseSheetDate } from './sheets/parse-date';
+import { SELLABLE, counts } from './domain';
+import { parseLedgerDate } from './dates';
 
 const TZ = 'Africa/Cairo';
 
@@ -112,7 +112,7 @@ export class WarehouseReportsService {
     let units = 0, returned = 0, rows = 0, received = 0;
 
     for (const m of movements) {
-      const d = parseSheetDate(m.date);
+      const d = parseLedgerDate(m.date);
       if (!d || d < scanFrom || d > to) continue;
       if (!counts(m.warehouse)) continue;
 
@@ -207,7 +207,7 @@ export class WarehouseReportsService {
     }
 
     for (const m of movements) {
-      const d = parseSheetDate(m.date);
+      const d = parseLedgerDate(m.date);
       if (!d || d < from || d > to) continue;
       if (!m.warehouse) continue;
       const w = movement.get(m.warehouse) ?? { in: 0, out: 0 };

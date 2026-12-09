@@ -24,11 +24,24 @@ import { ErrorState, LoadingState } from '../components/States';
 import { ConfirmDialog } from '../components/Confirmdialog';
 
 interface Line { id: string; item: string; quantity: string; }
-interface SheetEvent { id: string; status: string; }
+/** One row of what `post-status` answers: `POSTED`, or `UNKNOWN`. */
+interface PostedRow { id: string; status: string; }
 
 const RETURN_WAREHOUSES = new Set(['WH-02', 'WH-05']);
-const SHEET_WRITE_TIMEOUT_MS = 2 * 60_000;
-const POST_STATUS_CHUNK_SIZE = 100;
+/**
+ * How long to keep asking whether a lost posting went in.
+ *
+ * Only the recovery path has a clock now. A posting that returns normally is
+ * finished when the reply arrives: the movement is in the ledger, committed,
+ * and there is no second stage that could still fail. The screen used to wait
+ * two minutes for a queue to write it to Google and called that wait the
+ * posting's status, which is how a committed return came to be displayed as
+ * a failure on 9 December 2026.
+ */
+const RECOVERY_TIMEOUT_MS = 2 * 60_000;
+
+/** How long the note may be, matching `OPERATION_NOTE_MAX` on the server. */
+const OPERATION_NOTE_MAX = 500;
 
 const blankLine = (): Line => ({
   id: Math.random().toString(36).slice(2), item: '', quantity: '',
@@ -47,12 +60,27 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
   const [patch, setPatch] = useState('');
   const [direction, setDirection] = useState<'in' | 'out' | ''>('');
   const [lines, setLines] = useState<Line[]>([blankLine()]);
+  /* One note for the whole posting, however many items it moves. */
+  const [operationNote, setOperationNote] = useState('');
   const [done, setDone] = useState<string | null>(null);
-  const [pendingEventIds, setPendingEventIds] = useState<string[]>([]);
   const [recoveringPost, setRecoveringPost] = useState(false);
-  const [sheetWriteFailed, setSheetWriteFailed] = useState(false);
-  const [sheetWriteTimedOut, setSheetWriteTimedOut] = useState(false);
-  const [sheetWriteStartedAt, setSheetWriteStartedAt] = useState<number | null>(null);
+  const [recoveryTimedOut, setRecoveryTimedOut] = useState(false);
+  const [recoveryStartedAt, setRecoveryStartedAt] = useState<number | null>(null);
+  const [notPosted, setNotPosted] = useState(false);
+  /*
+   * A Return the server has refused as one it has already taken, held so
+   * the operator can say it is a second lot of goods and post it anyway.
+   *
+   * `token` names the posting the refusal is about, and confirming hands
+   * exactly that back. It is not a yes/no flag: the token goes stale the
+   * instant another identical Return is written, so a request that is
+   * replayed — by a retry, a second tab, a stuck button — is refused again
+   * rather than posted twice. It is the only refusal that offers a way
+   * past it; the quantity ceiling is a fact about what was sold, and
+   * certainty does not move it.
+   */
+  const [duplicateReturn, setDuplicateReturn] =
+    useState<{ message: string; token: string } | null>(null);
   const [awaitingSerialAdvance, setAwaitingSerialAdvance] = useState(false);
   const [serialBeforePost, setSerialBeforePost] = useState<string | null>(null);
   /* Posting moves stock, and a movement is awkward to unpick — so it is
@@ -64,8 +92,14 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
    *
    * It identifies this posting on the server, so a connection that drops
    * after the post was accepted does not put the same movement in twice when
-   * the button is pressed again. A new one is minted only once a posting has
-   * actually gone through.
+   * the button is pressed again.
+   *
+   * It is replaced in exactly two places, and both are a posting the server
+   * has confirmed went in: the success handler, and the recovery that finds
+   * it in the ledger. **A failure keeps its key**, so pressing Post again is
+   * the same posting arriving again rather than a second one — which is the
+   * protection the ledger's own duplicate rules are there to back up, not to
+   * replace.
    */
   const [opId, setOpId] = useState(() => crypto.randomUUID());
 
@@ -76,28 +110,18 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
     enabled: !!type,
   });
 
-  const sheetEvents = useQuery({
-    queryKey: ['wh', 'post-status', pendingEventIds],
-    queryFn: async () => {
-      const chunks: string[][] = [];
-      for (let i = 0; i < pendingEventIds.length; i += POST_STATUS_CHUNK_SIZE) {
-        chunks.push(pendingEventIds.slice(i, i + POST_STATUS_CHUNK_SIZE));
-      }
-      const results = await Promise.all(chunks.map((ids) =>
-        api<SheetEvent[]>(
-          `/warehouse/post-status?ids=${encodeURIComponent(ids.join(','))}`)));
-      return results.flat();
-    },
-    enabled: pendingEventIds.length > 0,
-    refetchInterval: pendingEventIds.length > 0 && !sheetWriteTimedOut ? 3_000 : false,
-  });
-
+  /*
+   * Asked only when the answer was lost in the wire. An empty array is a
+   * real answer and not a missing one: the operation id is claimed inside
+   * the posting's own transaction, so an id the server has never heard of
+   * is a posting that never committed.
+   */
   const recovery = useQuery({
     queryKey: ['wh', 'post-recovery', opId],
-    queryFn: () => api<SheetEvent[]>(
+    queryFn: () => api<PostedRow[]>(
       `/warehouse/post-status?opId=${encodeURIComponent(opId)}`),
-    enabled: recoveringPost && !sheetWriteTimedOut,
-    refetchInterval: recoveringPost && !sheetWriteTimedOut ? 3_000 : false,
+    enabled: recoveringPost && !recoveryTimedOut,
+    refetchInterval: recoveringPost && !recoveryTimedOut ? 3_000 : false,
   });
 
   const types = useQuery({
@@ -188,19 +212,42 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
     return map;
   }, [balances.data, warehouse, location, takesStock]);
 
+  /*
+   * What a posting changes, refreshed the moment it returns.
+   *
+   * It used to wait for the sheet queue to confirm the write before any of
+   * this ran. There is nothing left to wait for: the balances were projected
+   * by a trigger inside the posting's transaction.
+   */
+  const refreshAfterPost = () => Promise.all([
+    qc.invalidateQueries({ queryKey: qk.whBalances, refetchType: 'all' }),
+    qc.invalidateQueries({ queryKey: ['wh', 'tiles'], refetchType: 'all' }),
+    qc.invalidateQueries({ queryKey: ['wh', 'warehouse-detail'], refetchType: 'all' }),
+    qc.invalidateQueries({ queryKey: ['wh', 'charts'], refetchType: 'all' }),
+    ...(type === 'RECEIVING'
+      ? [qc.invalidateQueries({
+          queryKey: ['wh', 'next-serial', type], refetchType: 'all',
+        })]
+      : []),
+  ]);
+
   const post = useMutation({
-    mutationFn: () => api<{
+    mutationFn: (confirmDuplicateOf?: string) => api<{
       alreadyPosted: boolean; rows: number; events: string[];
     }>('/warehouse/post', {
       method: 'POST',
       body: {
         type, opId,
+        confirmDuplicateOf: confirmDuplicateOf || undefined,
         warehouse, location: location || undefined,
         toWarehouse: isTransfer ? toWarehouse : undefined,
         toLocation: isTransfer ? (toLocation || undefined) : undefined,
         nationalOrder: nationalOrder.trim() || undefined,
         globalOrder: globalOrder.trim() || undefined,
         patch: patch.trim() || undefined,
+        /* Left out entirely when empty, so a posting with nothing to say
+           sends exactly the body it sent before. */
+        operationNote: operationNote.trim() || undefined,
         direction: chosen?.mode === 'sel' ? (direction || undefined) : undefined,
         lines: lines
           .filter((l) => l.item && l.quantity)
@@ -208,87 +255,97 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
       },
     }),
     onSuccess: (res) => {
+      /* Committed. Said plainly, because that is what happened. */
       setDone(res.alreadyPosted
         ? 'That was already posted — nothing was added a second time.'
-        : `Posted. ${res.rows} row${res.rows === 1 ? '' : 's'} on their way to the sheet.`);
-      setSheetWriteFailed(false);
-      setSheetWriteTimedOut(false);
-      setSheetWriteStartedAt(Date.now());
+        : `Posted. ${res.rows} row${res.rows === 1 ? '' : 's'} in the warehouse ledger.`);
+      setDuplicateReturn(null);
+      setNotPosted(false);
       if (serialIssued) {
         setSerialBeforePost(serial.data ?? null);
         setAwaitingSerialAdvance(true);
       }
-      setPendingEventIds(res.events);
       setLines([blankLine()]);
-      setNationalOrder(''); setGlobalOrder(''); setPatch('');
+      setNationalOrder(''); setGlobalOrder(''); setPatch(''); setOperationNote('');
       /* A fresh key: the next posting is a different posting. */
       setOpId(crypto.randomUUID());
+      void refreshAfterPost();
     },
     onError: (error) => {
-      if (error instanceof ApiError && [502, 504].includes(error.status)) {
+      if (!(error instanceof ApiError)) return;
+      const body = error.body as {
+        code?: string; confirmable?: boolean; message?: string;
+        priorToken?: string;
+      } | undefined;
+
+      /*
+       * The ledger already holds an identical return and wants to know
+       * which this is. The form keeps its contents and its key, so
+       * confirming sends the same posting rather than a new one.
+       */
+      if (error.status === 400 && body?.code === 'DUPLICATE_RETURN'
+          && body.confirmable && body.priorToken) {
+        setDone(null);
+        setNotPosted(false);
+        setDuplicateReturn({
+          message: body.message ?? error.message,
+          token: body.priorToken,
+        });
+        return;
+      }
+
+      if ([502, 504].includes(error.status)) {
         setDone(null);
         setRecoveringPost(true);
-        setSheetWriteStartedAt(Date.now());
-        setSheetWriteTimedOut(false);
+        setRecoveryStartedAt(Date.now());
+        setRecoveryTimedOut(false);
       }
     },
   });
 
   useEffect(() => {
-    if ((!pendingEventIds.length && !recoveringPost)
-        || sheetWriteTimedOut || sheetWriteStartedAt === null) return;
-    const remaining = SHEET_WRITE_TIMEOUT_MS - (Date.now() - sheetWriteStartedAt);
+    if (!recoveringPost || recoveryTimedOut || recoveryStartedAt === null) return;
+    const remaining = RECOVERY_TIMEOUT_MS - (Date.now() - recoveryStartedAt);
     const timeout = window.setTimeout(
-      () => setSheetWriteTimedOut(true),
+      () => setRecoveryTimedOut(true),
       Math.max(0, remaining),
     );
     return () => window.clearTimeout(timeout);
-  }, [pendingEventIds, recoveringPost, sheetWriteStartedAt, sheetWriteTimedOut]);
+  }, [recoveringPost, recoveryStartedAt, recoveryTimedOut]);
 
+  /*
+   * The lost answer, found.
+   *
+   * Rows back means it committed; an empty array means the operation id was
+   * never claimed, so it did not. Both are answers, and the second one is
+   * why the key is not replaced there: pressing Post again sends the same
+   * posting, which the server would refuse as already done if it were in
+   * fact already done.
+   */
   useEffect(() => {
-    if (!recoveringPost || !recovery.data?.length) return;
-    setPendingEventIds(recovery.data.map((event) => event.id));
+    if (!recoveringPost || !recovery.isSuccess || !recovery.data) return;
     setRecoveringPost(false);
-    setSheetWriteTimedOut(false);
-    setSheetWriteStartedAt(Date.now());
-    setSheetWriteFailed(false);
+    setRecoveryTimedOut(false);
+    setRecoveryStartedAt(null);
+    post.reset();
+
+    if (!recovery.data.length) {
+      setNotPosted(true);
+      return;
+    }
+
     if (serialIssued) {
       setSerialBeforePost(serial.data ?? null);
       setAwaitingSerialAdvance(true);
     }
-    setDone('The movement was accepted; waiting for the sheet to confirm it.');
+    setNotPosted(false);
+    setDone(`It did go in — ${recovery.data.length} `
+      + `row${recovery.data.length === 1 ? '' : 's'} in the warehouse ledger.`);
     setLines([blankLine()]);
-    setNationalOrder(''); setGlobalOrder(''); setPatch('');
+    setNationalOrder(''); setGlobalOrder(''); setPatch(''); setOperationNote('');
     setOpId(crypto.randomUUID());
-    post.reset();
-  }, [recoveringPost, recovery.data]);
-
-  useEffect(() => {
-    if (!pendingEventIds.length || !sheetEvents.data) return;
-    const byId = new Map(sheetEvents.data.map((event) => [event.id, event.status]));
-    if (!pendingEventIds.every((id) =>
-      byId.get(id) === 'WRITTEN' || byId.get(id) === 'DEAD')) return;
-
-    const anyWritten = pendingEventIds.some((id) => byId.get(id) === 'WRITTEN');
-    const allWritten = pendingEventIds.every((id) => byId.get(id) === 'WRITTEN');
-    setPendingEventIds([]);
-    setSheetWriteStartedAt(null);
-    setSheetWriteTimedOut(false);
-    setSheetWriteFailed(!allWritten);
-    if (!anyWritten) setAwaitingSerialAdvance(false);
-    if (allWritten) setDone('Movement written to the warehouse sheet.');
-    void Promise.all([
-      qc.invalidateQueries({ queryKey: qk.whBalances, refetchType: 'all' }),
-      qc.invalidateQueries({ queryKey: ['wh', 'tiles'], refetchType: 'all' }),
-      qc.invalidateQueries({ queryKey: ['wh', 'warehouse-detail'], refetchType: 'all' }),
-      qc.invalidateQueries({ queryKey: ['wh', 'charts'], refetchType: 'all' }),
-      ...(anyWritten && type === 'RECEIVING'
-        ? [qc.invalidateQueries({
-            queryKey: ['wh', 'next-serial', type], refetchType: 'all',
-          })]
-        : []),
-    ]);
-  }, [pendingEventIds, qc, sheetEvents.data, type]);
+    void refreshAfterPost();
+  }, [recoveringPost, recovery.isSuccess, recovery.data]);
 
   useEffect(() => {
     if (awaitingSerialAdvance && serial.data
@@ -305,7 +362,7 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
     && (chosen?.mode !== 'sel' || !!direction)
     && (!chosen?.needsOrder || !!(nationalOrder.trim() || globalOrder.trim()))
     && (serialIssued || chosen?.duplicateBy !== 'patch' || !!patch.trim())
-    && !recoveringPost && !sheetWriteTimedOut
+    && !recoveringPost
     && !post.isPending;
 
   if (types.isLoading || places.isLoading) return <LoadingState label="Loading the warehouse" />;
@@ -322,8 +379,8 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
             {chosen ? chosen.kind : 'Post a movement'}
           </h1>
           <p className="pagehead__sub">
-            Goes to the warehouse sheet. Every balance here is read from it,
-            and nothing is counted anywhere else.
+            Goes into the warehouse ledger. Every balance here is read from
+            it, and nothing is counted anywhere else.
           </p>
         </div>
       </header>
@@ -334,7 +391,7 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
         </p>
       ) : null}
 
-      {post.isError && !recoveringPost ? (
+      {post.isError && !recoveringPost && !duplicateReturn ? (
         <p className="notice notice--warn" role="alert">
           {(post.error as Error)?.message ?? 'That could not be posted.'}
         </p>
@@ -342,6 +399,13 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
       {recoveringPost ? (
         <p className="notice" role="status">
           The request timed out. Checking whether the movement was accepted; do not post it again yet.
+        </p>
+      ) : null}
+      {notPosted ? (
+        <p className="notice notice--warn" role="alert">
+          Nothing was posted — the server has no record of this one. The form
+          still holds it: press Post to send it again. It carries the same key,
+          so if it did go in after all it will not go in twice.
         </p>
       ) : null}
       {serial.isError && serialIssued ? (
@@ -353,35 +417,19 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
           </button>
         </p>
       ) : null}
-      {pendingEventIds.length > 0 && sheetEvents.isError && !sheetWriteTimedOut ? (
+      {recoveryTimedOut ? (
         <p className="notice notice--warn" role="alert">
-          Could not check whether the sheet write finished.{' '}
-          <button type="button" className="btn btn--ghost btn--sm"
-                  onClick={() => void sheetEvents.refetch()}>
-            Try again
-          </button>
-        </p>
-      ) : null}
-      {sheetWriteTimedOut ? (
-        <p className="notice notice--warn" role="alert">
-          {recoveringPost
-            ? 'The server has not confirmed whether it accepted this movement after two minutes.'
-            : 'The sheet has not confirmed this movement after two minutes.'}
-          {' '}It may still be queued or retrying; do not post it again while its status is unresolved.{' '}
+          The server has not said whether it accepted this movement, after two
+          minutes. Do not post it again while that is unresolved — check the
+          ledger for the order first.{' '}
           <button type="button" className="btn btn--ghost btn--sm"
                   onClick={() => {
-                    setSheetWriteStartedAt(Date.now());
-                    setSheetWriteTimedOut(false);
-                    if (recoveringPost) void recovery.refetch();
-                    else void sheetEvents.refetch();
+                    setRecoveryStartedAt(Date.now());
+                    setRecoveryTimedOut(false);
+                    void recovery.refetch();
                   }}>
             Continue checking
           </button>
-        </p>
-      ) : null}
-      {sheetWriteFailed ? (
-        <p className="notice notice--warn" role="alert">
-          The sheet could not accept this movement. Check the sheet status before retrying.
         </p>
       ) : null}
 
@@ -490,7 +538,13 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
 
           {serialIssued ? (
             <label className="field">
-              <span className="field__label">Patch number</span>
+              {/* A transfer's number is its own series, `TRA-00001` upward,
+                  issued by the ledger inside the posting transaction exactly
+                  as a supplier receiving's `R.O` is. Named for what it is so
+                  nobody looks for a patch to type. */}
+              <span className="field__label">
+                {type === 'TRANSFER' ? 'Transfer number' : 'Patch number'}
+              </span>
               <p className="field__fixed mono">
                 {serial.data ?? '…'}
                 <small>the next one, issued when you post</small>
@@ -567,6 +621,7 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
                         onClick={() => setLines((ls) => ls.filter((l) => l.id !== line.id))}>
                   <Icon name="minus" size={15} />
                 </button>
+
               </div>
             );
           })}
@@ -576,6 +631,32 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
             Add another item
           </button>
         </div>
+
+        {/*
+          * One note for the whole receiving, under the items it describes.
+          *
+          * It answers "why did this delivery come in" — short, a
+          * replacement, held back for a shoot — which is one fact about the
+          * delivery however many items are on it. Receiving only: a
+          * transfer has two places and a return has an order, and both
+          * already say why.
+          */}
+        {type === 'RECEIVING' ? (
+          <label className="field whnotefield">
+            <span className="field__label">
+              Note <span className="field__opt">optional</span>
+            </span>
+            <input className="input" type="text"
+                   placeholder="Why this came in, if it needs saying"
+                   maxLength={OPERATION_NOTE_MAX}
+                   value={operationNote}
+                   onChange={(e) => setOperationNote(e.target.value)} />
+            <span className="field__hint">
+              Saved once with this receiving and shown on every item it
+              brings in.
+            </span>
+          </label>
+        ) : null}
 
         <div className="modal__foot">
           <button type="button" className="notebtn" disabled={!ready}
@@ -597,12 +678,36 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
                 + `and into ${toWarehouse}${toLocation ? ` / ${toLocation}` : ''}.`
               : `${takesStock ? 'out of' : 'into'} ${warehouse}`
                 + `${location ? ` / ${location}` : ''}.`)
-            + ' It goes to the warehouse sheet.'
+            + ' It goes into the warehouse ledger.'
           }
           confirmLabel="Post it"
           busy={post.isPending}
-          onConfirm={() => { setConfirming(false); post.mutate(); }}
+          onConfirm={() => { setConfirming(false); post.mutate(undefined); }}
           onCancel={() => setConfirming(false)} />
+      ) : null}
+
+      {/*
+        * The one refusal with a way past it.
+        *
+        * Confirming re-sends the posting the form still holds, with the
+        * same operation id and the token of the posting it was shown. The
+        * server checks it against the quantity ceiling exactly as before,
+        * and checks that the token still names the latest identical return
+        * — so this says "I have seen that one and this is a different lot
+        * of goods", not "post it regardless".
+        */}
+      {duplicateReturn ? (
+        <ConfirmDialog
+          title="Is this a second return?"
+          body={duplicateReturn.message}
+          confirmLabel="Yes, post it as another return"
+          busy={post.isPending}
+          onConfirm={() => {
+            const token = duplicateReturn.token;
+            setDuplicateReturn(null);
+            post.mutate(token);
+          }}
+          onCancel={() => { setDuplicateReturn(null); post.reset(); }} />
       ) : null}
     </div>
   );

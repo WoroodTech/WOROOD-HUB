@@ -55,7 +55,7 @@ import { AuditService } from '../../../core/core.module';
 import {
   ROLL_NEXT, ROLL_STATUS, RollStatus,
   WORKSHOP_GRADE_DESTINATIONS, WORKSHOP_RECEIVING_WAREHOUSE,
-} from '../sheets/tabs';
+} from '../domain';
 import { WarehousePgLedgerWriter } from './ledger-writer';
 import { BatchReporter } from './stages.pg';
 import { WarehouseDocumentsPgService } from './documents.pg';
