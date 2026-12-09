@@ -18,8 +18,22 @@ import { Icon } from '../components/Icon';
 import { ConfirmDialog } from '../components/Confirmdialog';
 import { ErrorState, LoadingState } from '../components/States';
 
+/** A catalogue item an unmatched line might be. */
+interface MatchCandidate { sku: string; name: string; by: string }
+
 interface Line {
   item: string; quantity: number; onHand: number; known: boolean;
+  /**
+   * The catalogue items this line could be.
+   *
+   * Sent only where the server found more than one and would not choose:
+   * two items sharing an Item Code, or a colour that names a Plain Cotton
+   * and a Printed Cotton both. Picking one for somebody would take the
+   * stock off whichever sorted first.
+   */
+  candidates?: MatchCandidate[];
+  /** The Shopify code an answer would be saved against. */
+  shopifySku?: string;
   /**
    * The set this line came out of.
    *
@@ -47,6 +61,14 @@ export function WarehouseNewOrders() {
   const [confirming, setConfirming] = useState(false);
   const [done, setDone] = useState<string | null>(null);
 
+  /* The line being answered, so its buttons can say so. */
+  const [answering, setAnswering] = useState<string | null>(null);
+  const [matchError, setMatchError] = useState<Record<string, string>>({});
+  /* Lines somebody has said are none of the offered items. The question
+     goes away; the line stays unmatched and the patch stays unpostable,
+     which is the honest outcome — the item is not in the catalogue yet. */
+  const [rejected, setRejected] = useState<Record<string, boolean>>({});
+
   const patch = useQuery({
     queryKey: ['wh', 'next-patch'],
     queryFn: () => api<string>('/warehouse/orders/next-patch'),
@@ -71,6 +93,37 @@ export function WarehouseNewOrders() {
       void qc.invalidateQueries({ queryKey: ['wh'] });
     },
   });
+
+  /**
+   * Say which catalogue item a Shopify code means, and read the patch back.
+   *
+   * Saved as an alias on the catalogue item — the table that already holds
+   * every string an item has been known by — so every order on this patch
+   * and every order after it resolves it the same way. Which is why all the
+   * orders are looked up again rather than this one line being rewritten
+   * here: what the screen shows is then what the server would post, and the
+   * two cannot drift.
+   */
+  const chooseItem = async (key: string, sku: string, item: string) => {
+    setAnswering(key);
+    setMatchError((m) => ({ ...m, [key]: '' }));
+    try {
+      await api('/warehouse/orders/match', { method: 'POST', body: { sku, item } });
+      const fresh = await Promise.all(orders.map(async (o) => {
+        const next = await api<PatchOrder>(
+          `/warehouse/orders/lookup?reference=${encodeURIComponent(o.reference)}`);
+        /* The market is the keeper's choice, not the server's guess. */
+        return { ...next, scope: o.scope };
+      }));
+      setOrders(fresh);
+    } catch (e: any) {
+      setMatchError((m) => ({
+        ...m, [key]: e?.message ?? 'That could not be saved.',
+      }));
+    } finally {
+      setAnswering(null);
+    }
+  };
 
   const alreadyAdded = (ref: string) =>
     orders.some((o) => o.reference.replace(/^#/, '').toLowerCase()
@@ -262,7 +315,13 @@ export function WarehouseNewOrders() {
                 </tr>
               </thead>
               <tbody>
-                {o.lines.map((l, j) => (
+                {o.lines.map((l, j) => {
+                  const key = `${o.reference}|${l.item}`;
+                  /* Asked only while it is open: answered, rejected or
+                     resolved, the line is just a line again. */
+                  const asking = !l.known && !!l.candidates?.length
+                    && !rejected[key];
+                  return (
                   <tr key={j}>
                     <td>
                       {l.item}
@@ -275,6 +334,63 @@ export function WarehouseNewOrders() {
                       {l.problem ? (
                         <small className="muted"> · this set has no components</small>
                       ) : null}
+
+                      {asking ? (
+                        <div className="whmatch">
+                          <p className="whmatch__ask">
+                            {l.shopifySku ? (
+                              <>
+                                Shopify sent{' '}
+                                <strong className="mono">{l.shopifySku}</strong>.
+                                Which item is it?
+                              </>
+                            ) : (
+                              <>Which item is this?</>
+                            )}
+                          </p>
+
+                          {l.shopifySku ? (
+                            <div className="whmatch__choices">
+                              {l.candidates!.map((c) => (
+                                <button key={c.name} type="button"
+                                        className="btn btn--ghost btn--sm"
+                                        disabled={answering === key}
+                                        onClick={() => void chooseItem(
+                                          key, l.shopifySku!, c.name)}>
+                                  {c.name}
+                                  {c.sku ? (
+                                    <span className="muted mono"> {c.sku}</span>
+                                  ) : null}
+                                </button>
+                              ))}
+                              <button type="button" className="linkbtn"
+                                      disabled={answering === key}
+                                      onClick={() => setRejected(
+                                        (r) => ({ ...r, [key]: true }))}>
+                                None of these
+                              </button>
+                            </div>
+                          ) : (
+                            /* Nothing to save it against: an answer would
+                               hold for this screen and for nothing else,
+                               and the next patch would ask again. */
+                            <p className="muted">
+                              Shopify sent no code on this line, so an answer
+                              could not be saved against anything. It could be{' '}
+                              {l.candidates!.map((c) => c.name).join(' or ')}.
+                              Create the item in the catalogue, or take this
+                              order off the patch.
+                            </p>
+                          )}
+
+                          {answering === key ? (
+                            <p className="muted">Saving, and reading the patch back…</p>
+                          ) : null}
+                          {matchError[key] ? (
+                            <p className="state state--error">{matchError[key]}</p>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </td>
                     <td className="is-end mono">{l.quantity}</td>
                     <td className={`is-end mono${l.known && l.onHand < l.quantity
@@ -282,7 +398,8 @@ export function WarehouseNewOrders() {
                       {l.known ? l.onHand : '—'}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

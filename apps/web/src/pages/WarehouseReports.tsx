@@ -19,6 +19,7 @@ import { SeriesChart } from '../charts/SeriesChart';
 import { CategoryChart } from '../charts/CategoryChart';
 import { Icon } from '../components/Icon';
 import { ExportCsv } from '../components/ExportCsv';
+import { formatDateTime } from '../lib/format';
 
 interface Preset { key: string; label: string; from: string; to: string }
 
@@ -181,7 +182,7 @@ export function WarehouseReports() {
          <>
            <p className="muted qcsummary">
              {r.range.from} to {r.range.to} · {r.range.days} days ·
-             built {new Date(r.builtAt).toLocaleString()}
+             built {formatDateTime(r.builtAt)}
            </p>
 
            <div className="grid">

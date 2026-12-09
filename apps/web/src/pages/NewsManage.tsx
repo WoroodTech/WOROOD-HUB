@@ -29,6 +29,7 @@ import { ConfirmDialog } from '../components/Confirmdialog';
 import type {
   Announcement, AnnouncementFilter, AnnouncementsResponse,
 } from '../contract';
+import { formatDate } from '../lib/format';
 
 const PAGE = 20;
 
@@ -68,29 +69,24 @@ function standing(a: Announcement): { label: string; tone: string; why: string |
        any other way should still read correctly rather than claim to be up. */
     return {
       label: 'Not up yet', tone: 'is-scheduled',
-      why: `Goes up ${new Date(a.publishAt).toLocaleDateString(undefined,
-        { day: 'numeric', month: 'short' })}.`,
+      why: `Goes up ${formatDate(a.publishAt)}.`,
     };
   }
   if (ends !== null && ends <= now) {
     return {
       label: 'Came down', tone: 'is-expired',
-      why: `Ended ${new Date(ends).toLocaleDateString(undefined,
-        { day: 'numeric', month: 'short' })}.`,
+      why: `Ended ${formatDate(new Date(ends).toISOString())}.`,
     };
   }
   return {
     label: 'On the board', tone: 'is-live',
     why: ends
-      ? `Until ${new Date(ends).toLocaleDateString(undefined,
-          { day: 'numeric', month: 'short' })}.`
+      ? `Until ${formatDate(new Date(ends).toISOString())}.`
       : 'Until somebody takes it down.',
   };
 }
 
-const when = (iso: string) =>
-  new Date(iso).toLocaleDateString(undefined,
-    { day: 'numeric', month: 'short', year: 'numeric' });
+const when = (iso: string) => formatDate(iso);
 
 export function NewsManage() {
   const { can: may } = useAuth();

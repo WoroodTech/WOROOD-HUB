@@ -10,12 +10,15 @@
  * another order.
  */
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { Card } from '../components/Card';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
+import { WarehouseOperationPaper } from './WarehouseOperationPaper';
 import { WarehousePatchLog } from './WarehouseReturns';
 import { WarehouseQc } from './WarehouseQc';
+import { formatDate, formatDateTime } from '../lib/format';
 
 interface TemplateLine { item: string; order: string; quantity: number; kind: string }
 interface TemplateGroup { group: string; total: number; lines: TemplateLine[] }
@@ -33,8 +36,8 @@ interface Template {
 
 function sheetDate(v: string | number | undefined): string {
   if (typeof v === 'number' && Number.isFinite(v)) {
-    return new Date(Date.UTC(1899, 11, 30) + v * 86_400_000)
-      .toISOString().slice(0, 10);
+    /* A sheet serial is days since 30 December 1899. */
+    return formatDate(new Date(Date.UTC(1899, 11, 30) + v * 86_400_000).toISOString());
   }
   return String(v ?? '') || '—';
 }
@@ -52,6 +55,11 @@ function sheetDate(v: string | number | undefined): string {
  */
 const TEMPLATE_TABS = [
   ['tpl', 'Order Template'],
+  /* The fifth: a transfer or a receiving, as its own paper. Here rather
+     than on the posting screen because this is where the warehouse's
+     papers are printed, and because what is printed is the saved
+     operation — not the form that posted it. */
+  ['op', 'Transfer / Receiving'],
   ['log', 'Patch Log'],
   ['qc', 'In Quality'],
   ['qcin', 'Receiving From Quality'],
@@ -60,7 +68,12 @@ const TEMPLATE_TABS = [
 type TemplateTab = typeof TEMPLATE_TABS[number][0];
 
 export function WarehouseTemplates() {
-  const [tab, setTab] = useState<TemplateTab>('tpl');
+  /* `?paper=TRA-00012` opens the paper tab on that operation: what the
+     posting screen links to the moment a transfer or receiving goes in. */
+  const [params] = useSearchParams();
+  const paperRef = params.get('paper') ?? '';
+
+  const [tab, setTab] = useState<TemplateTab>(paperRef ? 'op' : 'tpl');
   const [typed, setTyped] = useState('');
   const [patch, setPatch] = useState('');
   const [serial, setSerial] = useState<string | null>(null);
@@ -131,6 +144,7 @@ export function WarehouseTemplates() {
           setTyped(n); setPatch(n); setSerial(null); setTab('tpl');
         }} />
       ) : null}
+      {tab === 'op' ? <WarehouseOperationPaper initialRef={paperRef} /> : null}
       {/* One page, two questions: what quality still holds, and what it has
           handed back for the warehouse to count. The tab chooses which. */}
       {tab === 'qc' ? <WarehouseQc side="holding" /> : null}
@@ -271,7 +285,7 @@ export function WarehouseTemplates() {
                  quality approves it, the warehouse takes it. */}
              <div>
                <span>SENIOR QUALITY</span>
-               <small>Printed on {new Date().toLocaleString()}</small>
+               <small>Printed on {formatDateTime(new Date().toISOString())}</small>
              </div>
              <div>
                <span>QUALITY</span>

@@ -5,6 +5,24 @@
  *  - money is EGP with NO decimals:            EGP 7,633,063
  *  - percents arrive already multiplied:       2.04 renders as 2.04%
  *  - every date is rendered in Africa/Cairo    with an explicit timeZone
+ *  - one shape for every date and time:        2026/12/09 19:04:33
+ *
+ * ## One format, everywhere
+ *
+ * Dates used to be rendered per screen — "09 Dec 2026" here, "9 December"
+ * there, a bare `toLocaleString()` somewhere else, each in whatever order
+ * the reader's browser happened to prefer. The same timestamp therefore read
+ * differently depending on which page you were on and which machine you were
+ * sitting at, and 05/12 meant two different days to two people.
+ *
+ * So there is one shape: `YYYY/MM/DD`, a space, `hh:mm:ss` on a 24-hour
+ * clock, always Africa/Cairo. It sorts the way it reads, it cannot be read
+ * day-first by mistake, and it is the same for everybody.
+ *
+ * The digits are Latin even on the Arabic side. The format is a fixed shape
+ * rather than a local convention, and a number somebody is expected to
+ * compare with a printed paper or a ledger row should not change its glyphs
+ * with the interface language.
  */
 
 export const CAIRO = 'Africa/Cairo';
@@ -92,40 +110,97 @@ export function formatValueShort(
 
 /* ------------------------------------------------------------------ dates -- */
 
-const dt = (opts: Intl.DateTimeFormatOptions) => {
-  const locale = typeof document !== 'undefined' && document.documentElement.lang === 'ar' ? 'ar-EG' : 'en-GB';
-  return new Intl.DateTimeFormat(locale, { timeZone: CAIRO, ...opts });
-};
-
 const safe = (iso: string | null | undefined): Date | null => {
   if (!iso) return null;
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? null : d;
 };
 
+/**
+ * The parts of a moment in Cairo, as fixed two-digit numbers.
+ *
+ * Composed from parts rather than from a locale pattern, because a pattern
+ * is the browser's opinion about order and separators and this format has
+ * none to give. `hourCycle: 'h23'` rather than `hour12: false`, which some
+ * engines render as 24 for midnight.
+ */
+const partsOf = (d: Date): Record<string, string> => {
+  const f = new Intl.DateTimeFormat('en-GB', {
+    timeZone: CAIRO,
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const out: Record<string, string> = {};
+  for (const part of f.formatToParts(d)) {
+    if (part.type !== 'literal') out[part.type] = part.value;
+  }
+  return out;
+};
+
+/** The weekday, which is a word and so does follow the interface language. */
+const weekdayOf = (d: Date, long = false): string =>
+  new Intl.DateTimeFormat(
+    typeof document !== 'undefined' && document.documentElement.lang === 'ar'
+      ? 'ar-EG' : 'en-GB',
+    { timeZone: CAIRO, weekday: long ? 'long' : 'short' },
+  ).format(d);
+
+/** `2026/12/09 19:04:33` — the portal's one date and time. */
 export const formatDateTime = (iso?: string | null) => {
   const d = safe(iso);
-  return d ? dt({ day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(d) : '--';
+  if (!d) return '--';
+  const p = partsOf(d);
+  return `${p.year}/${p.month}/${p.day} ${p.hour}:${p.minute}:${p.second}`;
 };
+
+/** `2026/12/09` — the same shape with the clock left off. */
 export const formatDate = (iso?: string | null) => {
   const d = safe(iso);
-  return d ? dt({ day: '2-digit', month: 'short', year: 'numeric' }).format(d) : '--';
+  if (!d) return '--';
+  const p = partsOf(d);
+  return `${p.year}/${p.month}/${p.day}`;
 };
+
+/** `12/09` — a chart axis, where the year is the chart's own. */
 export const formatDayMonth = (iso?: string | null) => {
   const d = safe(iso);
-  return d ? dt({ day: '2-digit', month: 'short' }).format(d) : '--';
+  if (!d) return '--';
+  const p = partsOf(d);
+  return `${p.month}/${p.day}`;
 };
+
+/** `2026/12` — a month, in the same order as everything else. */
 export const formatMonth = (iso?: string | null) => {
   const d = safe(iso);
-  return d ? dt({ month: 'short', year: '2-digit' }).format(d) : '--';
+  if (!d) return '--';
+  const p = partsOf(d);
+  return `${p.year}/${p.month}`;
 };
+
+/** `19:04:33` — the clock alone, on the 24-hour one. */
 export const formatTime = (iso?: string | null) => {
   const d = safe(iso);
-  return d ? dt({ hour: '2-digit', minute: '2-digit', hour12: false }).format(d) : '--';
+  if (!d) return '--';
+  const p = partsOf(d);
+  return `${p.hour}:${p.minute}:${p.second}`;
 };
+
+/** `Wed 12/09` — the day of the week, for a calendar that needs it. */
 export const formatWeekday = (iso?: string | null) => {
   const d = safe(iso);
-  return d ? dt({ weekday: 'short', day: '2-digit', month: 'short' }).format(d) : '--';
+  if (!d) return '--';
+  const p = partsOf(d);
+  return `${weekdayOf(d)} ${p.month}/${p.day}`;
+};
+
+/** `09:30` — a slot on a calendar grid, where the seconds are always zero
+ *  and a column of `09:30:00` would be three characters of noise. */
+export const formatClock = (iso?: string | null) => {
+  const d = safe(iso);
+  if (!d) return '--';
+  const p = partsOf(d);
+  return `${p.hour}:${p.minute}`;
 };
 
 /** "4 minutes ago" -- how old the figures on screen are. */

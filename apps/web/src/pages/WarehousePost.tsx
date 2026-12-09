@@ -12,6 +12,7 @@
  * none of it.
  */
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   WarehouseBalance, WarehouseItem, WarehousePlace, WarehouseTxType,
@@ -43,6 +44,28 @@ const RECOVERY_TIMEOUT_MS = 2 * 60_000;
 /** How long the note may be, matching `OPERATION_NOTE_MAX` on the server. */
 const OPERATION_NOTE_MAX = 500;
 
+/**
+ * The kinds that offer a note, and what the note is for in each.
+ *
+ * One optional note per operation, never one per item — the server stores it
+ * on `wh_operations` and every movement reads it back through
+ * `operation_id`. An empty one is left out of the body entirely, so a
+ * posting with nothing to say sends exactly what it always sent.
+ */
+const NOTE_KINDS = new Set(['RECEIVING', 'RETURN', 'TRANSFER']);
+
+const NOTE_PLACEHOLDER: Record<string, string> = {
+  RECEIVING: 'Why this came in, if it needs saying',
+  RETURN: 'Why it came back, if it needs saying',
+  TRANSFER: 'Why it is being moved, if it needs saying',
+};
+
+const NOTE_HINT: Record<string, string> = {
+  RECEIVING: 'Saved once with this receiving and shown on every item it brings in.',
+  RETURN: 'Saved once with this return and shown on every item it brings back.',
+  TRANSFER: 'Saved once with this transfer and shown on both sides of every item it moves.',
+};
+
 const blankLine = (): Line => ({
   id: Math.random().toString(36).slice(2), item: '', quantity: '',
 });
@@ -63,6 +86,16 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
   /* One note for the whole posting, however many items it moves. */
   const [operationNote, setOperationNote] = useState('');
   const [done, setDone] = useState<string | null>(null);
+
+  /*
+   * The operation just posted, so its paper can be printed.
+   *
+   * The key, not the number: a transfer's number is issued inside the
+   * posting transaction and the reply does not carry it back, while the key
+   * is what this screen sent and is on the saved operation either way. The
+   * paper looks the operation up by whichever it is given.
+   */
+  const [paperRef, setPaperRef] = useState<string | null>(null);
   const [recoveringPost, setRecoveringPost] = useState(false);
   const [recoveryTimedOut, setRecoveryTimedOut] = useState(false);
   const [recoveryStartedAt, setRecoveryStartedAt] = useState<number | null>(null);
@@ -255,6 +288,8 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
       },
     }),
     onSuccess: (res) => {
+      /* Taken before the key is replaced below. */
+      setPaperRef(type === 'TRANSFER' || type === 'RECEIVING' ? opId : null);
       /* Committed. Said plainly, because that is what happened. */
       setDone(res.alreadyPosted
         ? 'That was already posted — nothing was added a second time.'
@@ -388,6 +423,17 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
       {done ? (
         <p className="notice" role="status">
           <Icon name="check" size={16} /> {done}
+          {/* Straight to the paper for what was just saved — the next thing
+              anybody does with a transfer or a receiving, and it was a tab,
+              a number nobody had yet and a retyped search away. */}
+          {paperRef ? (
+            <>
+              {' '}
+              <Link className="linkbtn" to={`/warehouse/templates?paper=${encodeURIComponent(paperRef)}`}>
+                Print the paper
+              </Link>
+            </>
+          ) : null}
         </p>
       ) : null}
 
@@ -633,27 +679,33 @@ export function WarehousePost({ fixedType }: { fixedType?: string }) {
         </div>
 
         {/*
-          * One note for the whole receiving, under the items it describes.
+          * One note for the whole operation, under the items it describes.
           *
-          * It answers "why did this delivery come in" — short, a
-          * replacement, held back for a shoot — which is one fact about the
-          * delivery however many items are on it. Receiving only: a
-          * transfer has two places and a return has an order, and both
-          * already say why.
+          * It answers "why did this happen" — a replacement, held back for a
+          * shoot, the customer said the colour was wrong — which is one fact
+          * about the operation however many items are on it, so it is
+          * entered once and saved once, on `wh_operations`. Every movement
+          * the posting makes reads it back through `operation_id`; nothing
+          * is copied onto the rows.
+          *
+          * Offered on the three kinds a person posts by hand and has
+          * something to explain about: a receiving, a return and a transfer.
+          * Not on the rest — a quality check, a defect and an adjustment are
+          * each already the reason for themselves, and a New Order carries
+          * its order number.
           */}
-        {type === 'RECEIVING' ? (
+        {NOTE_KINDS.has(type) ? (
           <label className="field whnotefield">
             <span className="field__label">
               Note <span className="field__opt">optional</span>
             </span>
             <input className="input" type="text"
-                   placeholder="Why this came in, if it needs saying"
+                   placeholder={NOTE_PLACEHOLDER[type] ?? 'Why this happened, if it needs saying'}
                    maxLength={OPERATION_NOTE_MAX}
                    value={operationNote}
                    onChange={(e) => setOperationNote(e.target.value)} />
             <span className="field__hint">
-              Saved once with this receiving and shown on every item it
-              brings in.
+              {NOTE_HINT[type] ?? 'Saved once with this operation and shown on every item it moves.'}
             </span>
           </label>
         ) : null}

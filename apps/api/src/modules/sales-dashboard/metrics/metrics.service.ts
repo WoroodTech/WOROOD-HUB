@@ -67,7 +67,8 @@ export function resolveRange(
     if (!a.isValid || !b.isValid) {
       throw new BadRequestException('compare dates must be YYYY-MM-DD');
     }
-    const fmt = (d: DateTime) => d.toFormat('d LLL yyyy');
+    /* The portal's one date shape: year first, slash separated. */
+    const fmt = (d: DateTime) => d.toFormat('yyyy/LL/dd');
     return {
       key, grain: 'hour', isComparison: true,
       start: a.startOf('day').toJSDate(), end: a.endOf('day').toJSDate(),

@@ -27,12 +27,15 @@ import { Paged } from '../components/Paged';
 import { ReceivingNote } from '../components/ReceivingNote';
 import { SearchSelect } from '../components/Searchselect';
 import type { SearchSelectOption } from '../components/Searchselect';
+import { formatDate } from '../lib/format';
 
 /** A sheet date: a serial number, or text for a hand-typed row. */
 function sheetDate(v: string | number): string {
   if (typeof v === 'number' && Number.isFinite(v)) {
-    return new Date(Date.UTC(1899, 11, 30) + v * 86_400_000)
-      .toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' });
+    /* A sheet serial is days since 30 December 1899. Formatted through the
+       one formatter, so a date off the sheet and a date out of the ledger
+       read the same. */
+    return formatDate(new Date(Date.UTC(1899, 11, 30) + v * 86_400_000).toISOString());
   }
   return String(v ?? '') || '—';
 }
@@ -1512,7 +1515,7 @@ function RollsWorkshop() {
 
 /** Today, as the sheet writes it. */
 const today = () =>
-  new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo' }).format(new Date());
+  formatDate(new Date().toISOString());
 
 interface Incoming {
   key: string;

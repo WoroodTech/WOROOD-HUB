@@ -13,6 +13,7 @@ import { api } from '../lib/api';
 import { qk } from '../lib/keys';
 import { Card } from '../components/Card';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
+import { formatDateTime } from '../lib/format';
 
 /** The fields an edit may change, with the labels the ledger uses. */
 const FIELD_LABEL: Record<string, string> = {
@@ -109,7 +110,7 @@ export function WarehouseApprovals({ view }: {
       ) : rows.map((r) => (
         <Card key={r.id}
               title={`${r.kind === 'DELETE' ? 'Remove' : 'Change'} row ${r.rowNumber}`}
-              subtitle={`${r.requestedByName} · ${new Date(r.requestedAt).toLocaleString()}`}>
+              subtitle={`${r.requestedByName} · ${formatDateTime(r.requestedAt)}`}>
           <p className="whappr__reason">{r.reason}</p>
 
           {r.snapshot ? (

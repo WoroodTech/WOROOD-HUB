@@ -22,11 +22,14 @@ import { Card } from '../components/Card';
 import { Icon } from '../components/Icon';
 import { SearchSelect } from '../components/Searchselect';
 import { EmptyState, ErrorState, LoadingState } from '../components/States';
+import { formatDate } from '../lib/format';
 
 function sheetDate(v: string | number | undefined): string {
   if (typeof v === 'number' && Number.isFinite(v)) {
-    return new Date(Date.UTC(1899, 11, 30) + v * 86_400_000)
-      .toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' });
+    /* A sheet serial is days since 30 December 1899. Formatted through the
+       one formatter, so a date off the sheet and a date out of the ledger
+       read the same. */
+    return formatDate(new Date(Date.UTC(1899, 11, 30) + v * 86_400_000).toISOString());
   }
   return String(v ?? '') || '—';
 }

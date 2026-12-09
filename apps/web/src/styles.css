@@ -4301,6 +4301,22 @@ button, input, select, textarea { font: inherit; color: inherit; }
   text-align: center;
 }
 
+/* The operation note, printed with the paper it belongs to. One per
+   operation, so one block — not a column repeated down the table. */
+.otpl__note {
+  border: 1px solid var(--line);
+  padding: 3mm 4mm;
+  margin-block: 3mm;
+}
+.otpl__note span {
+  display: block;
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  color: var(--muted);
+  margin-block-end: 1.5mm;
+}
+.otpl__note p { margin: 0; font-size: 12px; }
+
 @media print {
   /* Ink on paper: the portal's dark theme would print as a solid black
      page, and the sheet is signed by hand. */
@@ -4317,6 +4333,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
   .otpl__fact strong, .otpl__serial strong, .otpl__total strong,
   .otpl__brand { color: #000; }
   .otpl__serial { border-color: #000; }
+  .otpl__note { border-color: #000; }
+  .otpl__note span { color: #000; }
   /* A long patch runs to a second page; a group must not break across it. */
   .otpl__table tr { break-inside: avoid; }
   .otpl__sign { break-inside: avoid; }
@@ -4616,3 +4634,19 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .gradesplit { display: flex; flex-direction: column; gap: 8px; }
 .gradesplit .formrow { margin-block-end: 0; }
 .gradesplit .btn { align-self: flex-start; }
+/* The question an unmatched order line asks.
+   Inside the item cell, so the answer sits where the question is. */
+.whmatch {
+  margin-block-start: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2, transparent);
+}
+.whmatch__ask { margin: 0 0 6px; font-size: 13px; }
+.whmatch__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}

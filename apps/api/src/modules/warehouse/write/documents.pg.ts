@@ -48,7 +48,10 @@ import { one, query, tx } from '../../../common/db';
 import { Principal } from '../../../common/auth';
 import { AuditService } from '../../../core/core.module';
 import { DOC_TYPES } from '../domain';
-import { Label, LabelSheet, labelSheet } from './documents-rules';
+import {
+  Label, LabelSheet, OperationPaper, PaperMovement, composeOperationPaper,
+  labelSheet,
+} from './documents-rules';
 
 /** What a label carries. */
 /* `Label` now lives in `documents-rules.ts`, shared with the Sheets
@@ -179,6 +182,92 @@ export class WarehouseDocumentsPgService {
     return rows.map((r) => ({
       name: r.name, sku: r.sku, code: r.code, matchedOn: r.matched,
     }));
+  }
+
+  /* ----------------------------------------- one operation's paper -- */
+
+  /**
+   * The paper for one saved transfer or receiving.
+   *
+   * Read back from the ledger, never composed from the screen: printing the
+   * posting form printed whatever was in it at that moment, which after a
+   * successful posting is the beginning of the next one.
+   *
+   * Found by the number on the paper — a transfer's `TRA-00012`, a
+   * receiving's serial, a patch somebody typed — or by the operation's own
+   * key, which is what the posting screen holds the moment it succeeds and
+   * before any number has been read back.
+   */
+  async operationPaper(reference: string): Promise<OperationPaper> {
+    const ref = String(reference ?? '').trim();
+    if (!ref) throw new BadRequestException('Which transfer or receiving?');
+
+    /* Both kinds, and only these two: a sale or a quality check has its own
+       paper elsewhere, and neither reads as a handover of goods. */
+    const kinds = ['Transfer', 'Receiving'];
+
+    const op = await one<any>(
+      `SELECT o.id, o.kind, o.note,
+              (SELECT count(*) FROM wh_operations o2
+                JOIN wh_movements m2 ON m2.operation_id = o2.id
+                WHERE m2.patch = $1 AND o2.kind = ANY($2) AND o2.id <> o.id
+              ) AS others
+         FROM wh_operations o
+         LEFT JOIN wh_movements m ON m.operation_id = o.id
+        WHERE o.kind = ANY($2)
+          AND (o.op_id = $1 OR m.patch = $1)
+        GROUP BY o.id, o.kind, o.note
+        ORDER BY max(m.posted_at) DESC NULLS LAST, o.created_at DESC
+        LIMIT 1`, [ref, kinds]);
+
+    if (!op) {
+      return { ...composeOperationPaper('', null, []), reference: ref };
+    }
+
+    const rows = await query<any>(
+      `SELECT i.name AS item,
+              COALESCE(i.sku, '')                 AS sku,
+              m.qty_in, m.qty_out,
+              w.code                              AS warehouse,
+              COALESCE(l.name, '')                AS location,
+              to_char(m.business_date, 'YYYY-MM-DD') AS business_date,
+              m.posted_at,
+              COALESCE(m.patch, '')               AS patch,
+              COALESCE(m.national_order, '')      AS national_order,
+              COALESCE(m.global_order, '')        AS global_order,
+              COALESCE(m.entered_by_name, '')     AS entered_by
+         FROM wh_movements m
+         JOIN cat_items i      ON i.id = m.item_id
+         JOIN wh_warehouses w  ON w.id = m.warehouse_id
+         LEFT JOIN wh_locations l ON l.id = m.location_id
+        WHERE m.operation_id = $1
+        ORDER BY i.name, m.posted_at, m.id`, [op.id]);
+
+    const moves: PaperMovement[] = rows.map((r) => ({
+      item: r.item,
+      sku: r.sku,
+      qtyIn: Number(r.qty_in ?? 0),
+      qtyOut: Number(r.qty_out ?? 0),
+      warehouse: r.warehouse,
+      location: r.location,
+      businessDate: r.business_date ?? '',
+      postedAt: r.posted_at ? new Date(r.posted_at).toISOString() : '',
+      patch: r.patch,
+      nationalOrder: r.national_order,
+      globalOrder: r.global_order,
+      enteredBy: r.entered_by,
+    }));
+
+    const paper = composeOperationPaper(op.kind, op.note, moves);
+    return {
+      ...paper,
+      /* A posting that moved nothing still has its note and its key; the
+         reference asked for is better than an empty box. */
+      reference: paper.reference || ref,
+      /* Honest about ambiguity rather than silently picking one: a typed
+         patch can sit on several receivings, and the newest is a guess. */
+      others: Number(op.others ?? 0),
+    } as OperationPaper & { others: number };
   }
 
   /* ------------------------------------------------- the register -- */
