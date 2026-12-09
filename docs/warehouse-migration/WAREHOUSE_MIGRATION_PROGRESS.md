@@ -3016,3 +3016,103 @@ The December delta then inserts 643 and moves nothing, and the gate reports
 its own database cloned from a freshly migrated template; `tsc --noEmit`
 clean. `reconcile.ts` against the full extract, on the production-shaped
 copy: **11 passed, 0 failed, 0 blocked — CLEAN**.
+
+## Step 33 — the deployment
+
+Run against production on 9 December 2026, 00:20–00:45 UTC, from merge commit
+`40eeec6`. Release `20261209T002514Z-40eeec6`.
+
+The sequence was the one in `OPENING_BALANCE_EXECUTION_PLAN.md`: backup,
+migrations by hand, deploy, health checks, catalogue, opening balances,
+December delta, reconcile. Every approved figure came out as approved:
+
+| | approved | production |
+|---|---|---|
+| opening position | 42,262 across 823 places | 42,262 across 823 places |
+| opening movements | ~826 | 826, all marked `is_opening_position` |
+| fabric | 15,527.79 m, 80 SKUs | 15,527.79 m, 80 SKUs |
+| December delta | 641 + 2 by decision | 643, none affecting a balance |
+| job orders | 315 (23 open) | 315 (14 At workshop, 8 Waiting, 1 Finishing) |
+| physical rolls | 522 | 522, 296 on a job order |
+| gate | 11 passed | 11 passed, 0 failed, 0 blocked — CLEAN |
+
+**The marker earned its keep on the first real run.** Production's 134
+ledger rows kinded `Open Balance` were retired with everything else, and the
+dry run said so before it was approved: *56434 historical movement(s)
+currently build the balances.* The predicate it replaced would have said
+56,300 and left 45,488 standing. Step 32 is why that did not happen.
+
+Three things the plan did not anticipate, all found and fixed during the run.
+
+### The migrations were applied as the wrong role
+
+The plan says "run the migrations by hand", and by hand meant `psql` as the
+`postgres` superuser. Migrations 0082–0084 had always run through the service
+unit's `ExecStartPre`, as the application role, so every one of the database's
+118 tables was owned by `worood_hub`. Applying 0084 as `postgres` left its new
+table and view owned by `postgres` instead, and the opening balance refused
+with `permission denied for table wh_roll_balances` — cleanly, in a
+transaction, having written nothing.
+
+Five objects were reassigned to the application role: `wh_roll_balances`,
+`wh_roll_availability`, and the three functions 0082/0083/0085 created.
+Nothing else in the schema was touched and no data moved.
+
+**If these migrations are ever applied by hand again, apply them as the
+application role**, or reassign afterwards. Ownership is not something the
+migration files can assert for themselves.
+
+### The configured workbook is not the Real workbook
+
+`WAREHOUSE_SPREADSHEET_ID` on the server names a *different* workbook from
+the one this migration was built against. Every one of the 56,434 imported
+movements carries the Real book's id; the configured id is the book the
+application itself has been running against, which is why that book has
+`Rolls Register`, `QC Batches`, `App Audit Log` and the other tabs the
+application creates, and why its `Workshop` tab holds 2 rows where the Real
+book holds 1,015.
+
+The first production extract was run without naming a workbook, so it read
+the configured one and staged 38,252 rows of it under a run marked
+`source=production`. Nothing domain-level was written — extract only writes
+`wh_import_*` — but two of those rows were a `QC Batches` tab, and the
+reconciliation gate counts staged `QC Batches` rows across every run. It
+reported **BLOCKED**, correctly, over data that had no business being there.
+
+The run was removed in one transaction, after a guard confirmed it had
+produced no movements, no transform run, no QC batch and no approval. The
+re-run named the Real book explicitly and staged 60,102 rows across 7 tabs,
+and the extractor's own report confirmed the identification: *application
+tabs this workbook has never had, which is expected of the Real book.*
+
+**Name the workbook on every migration command.** A default that is right in
+development and wrong in production is not a default, it is a trap.
+
+### The decisions could not be recorded before the rows existed
+
+`quarantine-decisions.ts` refuses to record a decision about a row that is
+not in quarantine, which is the right rule and makes the order matter: the
+ledger backfill parks the row, and only then can the decision be recorded.
+So the December delta ran twice — 641 movements, then the two `IMPORT_AS`
+rows once their decisions were in — and a third run inserted zero, which is
+the idempotency check the plan asks for.
+
+### Cutover
+
+`WAREHOUSE_READS=postgres` and `WAREHOUSE_WRITES=postgres` were appended to
+the environment file (both lines were absent, not empty) and the service
+restarted, and the application logged both switches itself:
+`warehouse.reads.postgres` and `warehouse.writes.postgres`. Health is ok on
+loopback and through nginx, the worker is running, the Sheet outbox holds
+nothing queued, and reconcile after the cutover is still CLEAN.
+
+`WAREHOUSE_READ_COMPARE` was deliberately **not** enabled. It compares the
+PostgreSQL answer against the Sheets answer, and the Sheets answer would come
+from the configured workbook — the wrong one. It would have produced
+mismatches that meant nothing. That is a decision to revisit once the
+workbook question above is settled.
+
+Backups: `worood_hub-20261209T002043Z.dump` taken before the migrations and
+verified by a full restore into a scratch database with every count matching,
+and `worood_hub-20261209T004234Z.dump` taken after the import and before the
+cutover.

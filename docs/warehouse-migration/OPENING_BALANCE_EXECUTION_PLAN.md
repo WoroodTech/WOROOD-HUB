@@ -2,9 +2,15 @@
 
 *Written for: whoever runs this against production, and whoever approves it.*
 
-**Nothing in this document has been executed.** The production freeze is in
-place: no migrations, imports, balance rebuilds, switch changes, deployments
-or service restarts have been performed. This is for review.
+> **EXECUTED — 9 December 2026, 00:24–00:45 UTC.** This plan has been run
+> against production. Release `20261209T002514Z-40eeec6`, migrations 0082–0085
+> applied, opening position posted at **42,262 units across 823 places**,
+> fabric **15,527.79 m**, December delta imported informational, and
+> `reconcile.ts` **11 passed, 0 failed, 0 blocked — CLEAN**. Reads and writes
+> are both on PostgreSQL. The record of what actually happened, including two
+> things this plan did not anticipate, is in `WAREHOUSE_MIGRATION_PROGRESS.md`,
+> "Step 33 — the deployment". Read this document as the plan that was approved,
+> not as a description of the current system.
 
 ---
 
