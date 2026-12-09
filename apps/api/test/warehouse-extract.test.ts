@@ -18,6 +18,7 @@
  * what makes a re-extract safe, and a mock would prove nothing about them.
  */
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { query, one, closeDb } from '../src/common/db';
 import { extractTab, classify, parseArgs } from '../src/modules/warehouse/migration/extract';
 import { ExtractTab } from '../src/modules/warehouse/migration/tabs-to-extract';
@@ -331,33 +332,37 @@ async function main() {
   await section('A migration client cannot write to the workbook');
   {
     /*
-     * The Real workbook is read-only and the backfill writes to PostgreSQL
-     * only. The three migration commands construct their client with the
-     * read-only flag, and this is what that flag does.
+     * The Real workbook is read-only and the backfill writes to
+     * PostgreSQL only.
      *
-     * Checked here rather than taken on trust, because the thing it
-     * prevents is irreversible: a stray append lands in a workbook that is
-     * the business's live record and cannot be rolled back.
+     * This used to construct a client with a read-only flag and assert
+     * that `append`, `appendRows` and `write` were refused by it. There
+     * is no flag now and there are no such methods: they were deleted
+     * with the rest of the Warehouse Sheets runtime, and the client asks
+     * Google only for the `spreadsheets.readonly` scope, which cannot
+     * write whatever the code does.
+     *
+     * So the assertion is stronger and simpler: there is nothing on the
+     * class to call. Checked rather than taken on trust, because the
+     * thing it prevents is irreversible -- a stray append lands in a
+     * workbook that is the business's live record.
      */
-    const ro = new WarehouseSheetClient(undefined, true);
-    for (const [what, run] of [
-      ['append', () => ro.append(TX_TAB, ['x'])],
-      ['appendRows', () => ro.appendRows(TX_TAB, [['x']])],
-      ['write', () => ro.write(TX_TAB, 'A1:A1', [['x']])],
-    ] as Array<[string, () => Promise<unknown>]>) {
-      let message = '';
-      try { await run(); } catch (e: any) { message = String(e?.message ?? e); }
-      check(`${what} is refused`, /read-only/i.test(message),
-        message || 'it did not throw');
+    const ro: any = new WarehouseSheetClient(undefined, true);
+    for (const what of ['append', 'appendRows', 'write', 'safe']) {
+      check(`there is no ${what} to call`,
+        typeof ro[what] === 'undefined'
+        && typeof (WarehouseSheetClient as any)[what] === 'undefined',
+        `${what} is still there`);
     }
 
-    /*
-     * Deliberately not tested here: that an ordinary client is NOT refused.
-     * The only way to observe that is to call `write` on a client pointed
-     * at the configured workbook, and the configured workbook is the Real
-     * one. A test that proves writes work by performing one is not a test
-     * this migration is allowed to run.
-     */
+    check('and it still reads', typeof ro.read === 'function');
+
+    const source = readFileSync(
+      'src/modules/warehouse/sheets/warehouse-sheet.client.ts', 'utf8');
+    check('the only scope it asks for is the read-only one',
+      source.includes('auth/spreadsheets.readonly')
+      && !source.includes("'https://www.googleapis.com/auth/spreadsheets'"),
+      'a writable scope is still named in the client');
   }
 
   /* --------------------------------------------------------------- tidy -- */

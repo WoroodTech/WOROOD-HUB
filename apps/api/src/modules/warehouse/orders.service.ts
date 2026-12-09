@@ -20,7 +20,11 @@ import { Principal } from '../../common/auth';
 import { AuditService } from '../../core/core.module';
 import { WarehouseReader } from './read/warehouse-reader';
 import { WarehouseTxWriter } from './write/warehouse-writers';
-import { orderNumber } from './sheets/tabs';
+import { orderNumber } from './domain';
+import {
+  CatalogueEntry, UnresolvedSet, bySku, expandSets, isSetSku,
+  resolveShopifyLine,
+} from './write/set-expansion';
 
 /** Everything sold leaves from here. */
 export const SELLING_WAREHOUSE = 'WH-02';
@@ -32,6 +36,23 @@ export interface OrderLine {
   onHand?: number;
   /** Whether the catalogue knows this item at all. */
   known?: boolean;
+  /**
+   * The set this line came out of.
+   *
+   * Shopify sells `Cool Mint Bamboo Set`; the warehouse holds the scarf and
+   * the inner cap and has never had a shelf for the set. The line is
+   * replaced by its two components before it reaches the screen — see
+   * `write/set-expansion.ts` — and this says where it came from, so the
+   * keeper can see why the order has four lines and the invoice has two.
+   */
+  fromSet?: string;
+  /**
+   * Why this line cannot be posted as it stands.
+   *
+   * Only a set whose components are missing from the catalogue: the row is
+   * real, so `known` is true, and it still must not be booked.
+   */
+  problem?: string;
 }
 
 export interface PatchOrder {
@@ -39,6 +60,14 @@ export interface PatchOrder {
   /** Local or Global, which decides which order column the row carries. */
   scope: 'local' | 'global';
   lines: OrderLine[];
+  /**
+   * Sets on this order that could not be taken apart.
+   *
+   * Said out loud rather than left for somebody to infer from a line that
+   * will not post. Seven of the fifty sets have no components in the
+   * catalogue today.
+   */
+  unresolvedSets?: UnresolvedSet[];
 }
 
 @Injectable()
@@ -107,7 +136,7 @@ export class WarehouseOrdersService {
     const order = orders[0];
 
     const lines = await query<any>(
-      `SELECT title, COALESCE(current_quantity, quantity) AS qty
+      `SELECT title, sku, COALESCE(current_quantity, quantity) AS qty
          FROM sd_order_line_items
         WHERE order_id = $1
         ORDER BY title`, [order.id]);
@@ -215,19 +244,58 @@ export class WarehouseOrdersService {
     const scope: 'local' | 'global' = order.currency_code === 'EGP'
       ? 'local' : 'global';
 
+    /*
+     * Resolve first, then take the sets apart.
+     *
+     * The SKU is tried before the name because it is exact and the name
+     * match is a guess by construction — but it is tried as an exact
+     * lookup only: a Shopify SKU that is not in the catalogue falls through
+     * to the name match that has always run, so nothing that resolved
+     * yesterday stops resolving today.
+     *
+     * Then `expandSets` replaces any line that resolved to a 200-block item
+     * with its scarf and its inner cap. Nothing in it reads the word "Set";
+     * see the note at the top of `write/set-expansion.ts` for why the block
+     * is the better question and what it keeps out.
+     */
+    const catalogue = bySku(items as CatalogueEntry[]);
+    const byItemName = new Map(items.map((i) => [loose(i.name), i]));
+
+    /** The existing colour-prefix matcher, as a catalogue lookup. */
+    const matchToCatalogue = (title: string): CatalogueEntry | null => {
+      const matched = match(title);
+      return matched
+        ? (byItemName.get(loose(matched)) as CatalogueEntry) ?? null : null;
+    };
+
+    const expansion = expandSets(lines.map((l) => ({
+      title: String(l.title ?? ''),
+      quantity: Number(l.qty) || 0,
+      resolved: resolveShopifyLine(l, catalogue, matchToCatalogue),
+    })), catalogue);
+
+    if (expansion.unresolved.length) {
+      this.log.warn(JSON.stringify({
+        evt: 'warehouse.orders.set.unresolved',
+        order: order.name,
+        sets: expansion.unresolved,
+      }));
+    }
+
     return {
       found: true,
       reference: order.name,
       scope,
-      lines: lines.map((l) => {
-        const matched = match(String(l.title ?? ''));
-        return {
-          item: matched ?? String(l.title ?? '').trim(),
-          quantity: Number(l.qty) || 0,
-          onHand: matched ? (onHand.get(loose(matched)) ?? 0) : 0,
-          known: !!matched,
-        };
-      }),
+      lines: expansion.lines.map((l) => ({
+        item: l.item,
+        quantity: l.quantity,
+        onHand: l.known ? (onHand.get(loose(l.item)) ?? 0) : 0,
+        known: l.known && !l.problem,
+        ...(l.fromSet ? { fromSet: l.fromSet } : {}),
+        ...(l.problem ? { problem: l.problem } : {}),
+      })),
+      ...(expansion.unresolved.length
+        ? { unresolvedSets: expansion.unresolved } : {}),
     };
   }
 
@@ -267,6 +335,21 @@ export class WarehouseOrdersService {
 
     const items = await this.reader.items();
     const known = new Set(items.map((i) => loose(i.name)));
+    /*
+     * The sets, by name, so a set can never be booked as itself.
+     *
+     * `lookup` already replaces a set line with its two components, so in
+     * normal use nothing reaches here carrying one. This is the guard for
+     * everything that is not normal use: a line typed by hand, a saved
+     * patch from before the expansion existed, a request built by something
+     * other than the screen. A set has no shelf — booking it takes stock
+     * off a row holding zero while the two rows that do hold it stay where
+     * they are, and the ledger then disagrees with the building.
+     */
+    const sets = new Map<string, string>();
+    for (const i of items) {
+      if (isSetSku(i.sku)) sets.set(loose(i.name), i.sku);
+    }
     const balances = await this.reader.balances();
 
     /* What WH-02 holds, counted down as the patch is checked — several
@@ -291,6 +374,15 @@ export class WarehouseOrdersService {
           throw new BadRequestException(
             `${o.reference}: "${item}" is not an item in the sheet. `
             + 'Create it first, or take the line off this patch.');
+        }
+
+        const setSku = sets.get(loose(item));
+        if (setSku) {
+          throw new BadRequestException(
+            `${o.reference}: "${item}" (${setSku}) is a set, and the `
+            + 'warehouse does not stock sets. It books as its scarf and its '
+            + 'inner cap — look the order up again and the lines will come '
+            + 'back split. Nothing on this patch was posted.');
         }
 
         const have = remaining.get(loose(item)) ?? 0;
@@ -359,7 +451,12 @@ export class WarehouseOrdersService {
       ok: true,
       patch,
       orders: orders.length,
-      /* Ledger rows, which is one per line on either store. */
+      /*
+       * Ledger rows — one per line, or one per shelf where a line had to
+       * come off more than one. `pieces` below is what was sold and is
+       * what the screen reports; this is how many movements recording it
+       * went in, which is the figure to compare against the ledger.
+       */
       rows,
       pieces: orders.reduce(
         (n, o) => n + o.lines.reduce((m, l) => m + l.quantity, 0), 0),

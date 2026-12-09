@@ -9,8 +9,8 @@
 import { Injectable } from '@nestjs/common';
 import { DateTime } from 'luxon';
 import { WarehouseReader } from './read/warehouse-reader';
-import { counts, WAREHOUSE_LOCATIONS, WAREHOUSE_PURPOSE } from './sheets/tabs';
-import { parseSheetDate } from './sheets/parse-date';
+import { counts, WAREHOUSE_LOCATIONS, WAREHOUSE_PURPOSE } from './domain';
+import { parseLedgerDate } from './dates';
 
 const TZ = 'Africa/Cairo';
 
@@ -219,7 +219,7 @@ export class WarehouseInsightsService {
     for (const m of movements) {
       if (m.kind !== 'NEW ORDER' || !m.stockOut) continue;
       if (m.warehouse !== SELLABLE_WAREHOUSE) continue;
-      const d = parseSheetDate(m.date);
+      const d = parseLedgerDate(m.date);
       if (!d || d < since) continue;
       soldPerItem.set(m.item, (soldPerItem.get(m.item) ?? 0) + m.stockOut);
     }

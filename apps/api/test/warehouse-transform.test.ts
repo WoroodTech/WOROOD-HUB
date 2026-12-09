@@ -336,7 +336,7 @@ async function main() {
     eq('an ISO date is read', ws.d, '2026-01-03');
     const jo = await one<any>(
       `SELECT to_char(issued_on,'YYYY-MM-DD') d FROM wh_job_orders WHERE serial='J.O 007'`);
-    /* `15 Nov 2026` is a shape the sheet really writes and parseSheetDate
+    /* `15 Nov 2026` is a shape the sheet really writes and parseLedgerDate
        really accepts — the same parser the module uses, so a row that counts
        there counts here. */
     eq('and so is a text date the sheet writes', jo.d, '2026-11-15');
@@ -365,9 +365,13 @@ async function main() {
   await section('The catalogue takes the roll name, not the group');
   {
     const c = await one<any>(`SELECT name, group_name FROM wh_roll_catalogue WHERE code='74AB01'`);
-    /* Column C. `rolls.service.catalogue()` reads column B, which in the live
-       workbook is the SKU Group — checked against the register, whose Roll
-       Name matches column C and never column B. */
+    /* Column C. The Sheets service read column B, which in the live
+       workbook is the SKU Group, so every entry came back named for its
+       family and the picker offered 156 rolls with four names between
+       them. Checked against the register, whose Roll Name matches column C
+       and never column B: of the rows holding both a code and a name, 458
+       matched C exactly and none matched B. `wh_roll_catalogue.name` is
+       what the picker reads now, and this is where that is held. */
     eq('the name is the Roll SKU', c.name, 'Seven Seas Roll');
     eq('and the group is kept beside it', c.group_name, 'Printed Cotton');
     const n = await one<any>(`SELECT COUNT(*)::int n FROM wh_roll_catalogue`);

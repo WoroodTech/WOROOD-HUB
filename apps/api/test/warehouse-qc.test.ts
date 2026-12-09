@@ -17,7 +17,7 @@
  * **This rewrites the QC tables.** Scratch database only.
  */
 import { query, one, closeDb } from '../src/common/db';
-import { normaliseQcRoundStatus } from '../src/modules/warehouse/sheets/tabs';
+import { normaliseQcRoundStatus } from '../src/modules/warehouse/domain';
 
 let pass = 0, fail = 0;
 const failures: string[] = [];

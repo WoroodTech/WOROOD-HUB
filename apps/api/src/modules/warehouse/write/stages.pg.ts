@@ -55,7 +55,7 @@ import { Principal } from '../../../common/auth';
 import { WAREHOUSE_ROLLS } from './ports';
 import { AuditService } from '../../../core/core.module';
 import { LOT_NEXT, LOT_STATUS, LotStatus, normaliseLotStatus }
-  from '../stages.service';
+  from './stage-rules';
 
 /**
  * What `handOver` needs from the rolls cycle.

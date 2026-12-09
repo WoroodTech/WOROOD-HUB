@@ -368,8 +368,8 @@ export function WarehouseNewItem() {
         <div>
           <h1 className="pagehead__title">Create an item</h1>
           <p className="pagehead__sub">
-            A colour, a kind and a material. The sheet works out the code, the
-            name and the QR from those three.
+            A colour, a kind and a material. The code, the name and the QR
+            are worked out from those three.
           </p>
         </div>
       </header>
@@ -405,7 +405,7 @@ export function WarehouseNewItem() {
       </Card>
 
       {preview.data ? (
-        <Card title="What the sheet will make">
+        <Card title="What will be made">
           {!preview.data.blocked ? (
             <div className="grid">
               <div className="grid__cell" style={{ '--span': 6 } as any}>
@@ -456,8 +456,8 @@ export function WarehouseNewItem() {
           <span className="field__hint">
             {name.trim()
               ? 'This is what movements will say, instead of the built name.'
-              : 'Leave it empty and the sheet builds the name from the three '
-                + 'parts above.'}
+              : 'Leave it empty and the name is built from the three parts '
+                + 'above.'}
           </span>
         </label>
       </Card>
@@ -508,6 +508,11 @@ function MovementTable({ rows, withRow }: {
             <th scope="col" className="is-end">In</th>
             <th scope="col" className="is-end">Out</th>
             <th scope="col">By</th>
+            {/* Why this item moved, where somebody said. Its own column
+                rather than a tooltip: a receiving note is the reason the
+                count is what it is, and a reason nobody can see is a
+                reason nobody acts on. */}
+            <th scope="col">Note</th>
             {withRow ? <th scope="col" className="is-end">Row</th> : null}
           </tr>
         </thead>
@@ -526,7 +531,10 @@ function MovementTable({ rows, withRow }: {
               <td className="is-end mono">{m.stockIn || ''}</td>
               <td className="is-end mono">{m.stockOut || ''}</td>
               <td>{m.enteredBy}</td>
-              {/* The sheet's own row number, so somebody can go and look at
+              <td className="whnote" title={m.notes || undefined}>
+                {m.notes || <span className="muted">—</span>}
+              </td>
+              {/* The ledger's own row number, so somebody can go and look at
                   the line this came from. */}
               {withRow ? <td className="is-end mono muted">{m.rowNumber}</td> : null}
             </tr>

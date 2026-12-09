@@ -41,7 +41,7 @@
  * reason and with more at stake: this one truncates.
  */
 import { query, one, tx, closeDb } from '../../../common/db';
-import { parseSheetDate } from '../sheets/parse-date';
+import { parseLedgerDate } from '../dates';
 import {
   ROLLS_REGISTER, ROLLS_REGISTER_TAB, ROLLS_WORKSHOP, ROLLS_WORKSHOP_TAB,
   ROLLS_BATCHES, ROLLS_BATCHES_TAB, ROLLS_PLAN_LOG_TAB, ROLLS_EVENTS,
@@ -53,7 +53,8 @@ import {
   PRINT_DOCS, PRINT_DOCS_TAB,
   normaliseRollStatus, normaliseJobStatus,
 } from '../sheets/tabs';
-import { STAGES, STAGES_TAB, LOTS, LOTS_TAB, normaliseLotStatus } from '../stages.service';
+import { STAGES, STAGES_TAB, LOTS, LOTS_TAB } from '../sheets/tabs';
+import { normaliseLotStatus } from '../write/stage-rules';
 
 import { PRODUCTION_DB } from './production-guard';
 import { isoDay, dateOrderOf } from './investigate-legacy-tabs';
@@ -125,12 +126,12 @@ const metres = (v: unknown): number | null => {
 };
 
 /** A sheet date as an ISO date, or null if it is not one. */
-const day = (v: unknown): string | null => parseSheetDate(v)?.toISODate() ?? null;
+const day = (v: unknown): string | null => parseLedgerDate(v)?.toISODate() ?? null;
 /** A timestamp, accepting the ISO strings the stages tabs write. */
 const stamp = (v: unknown): string | null => {
   const s = str(v);
   if (!s) return null;
-  const d = parseSheetDate(s);
+  const d = parseLedgerDate(s);
   return d?.toISO() ?? null;
 };
 /** `1`, `TRUE`, `yes` -- the several ways the sheet writes a tick. */
@@ -409,7 +410,7 @@ export async function transformRun(
     /*
      * Dates, read the way the rolls ledger's are.
      *
-     * `parseSheetDate` cannot read `3-Jan-2026` at all -- it knows
+     * `parseLedgerDate` cannot read `3-Jan-2026` at all -- it knows
      * `3 Jan 2026` with spaces -- and every date on this tab is written with
      * hyphens. Using it here put a null in `issued_on` and `delivered_on`
      * for all 315 job orders, which is every date the Workshop screen has.
@@ -594,7 +595,7 @@ export async function transformRun(
        * own rows: 71 of them can only be month-first, none can only be
        * day-first, and 80 could be either. It also writes
        * `23-December-2025` and `15-Oct-26`, neither of which
-       * `parseSheetDate` knows -- which is why only 49 of 521 rolls had a
+       * `parseLedgerDate` knows -- which is why only 49 of 521 rolls had a
        * received date before this.
        */
       const ledgerOrder = dateOrderOf(

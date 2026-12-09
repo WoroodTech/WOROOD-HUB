@@ -47,7 +47,7 @@ import {
 import { one, query, tx } from '../../../common/db';
 import { Principal } from '../../../common/auth';
 import { AuditService } from '../../../core/core.module';
-import { DOC_TYPES } from '../sheets/tabs';
+import { DOC_TYPES } from '../domain';
 import { Label, LabelSheet, labelSheet } from './documents-rules';
 
 /** What a label carries. */

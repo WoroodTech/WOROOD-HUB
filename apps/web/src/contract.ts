@@ -1328,9 +1328,22 @@ export interface WarehouseMovement {
   location: string;
   kind: string;
   enteredBy: string;
+  /**
+   * The note this movement shows.
+   *
+   * The posting's own note where it has one -- entered once when receiving,
+   * stored once, and shown identically on every item that posting brought
+   * in. Otherwise the row's historical annotation, which is what the
+   * imported ledger rows carry. Empty where there is neither, which is most
+   * of them.
+   */
+  notes: string;
 }
 
-export interface WarehousePostLine { item: string; quantity: number; }
+export interface WarehousePostLine {
+  item: string;
+  quantity: number;
+}
 
 export interface WarehousePostInput {
   type: string;
@@ -1343,7 +1356,15 @@ export interface WarehousePostInput {
   globalOrder?: string;
   patch?: string;
   direction?: 'in' | 'out';
+  /** The per-row annotation. Set by the rolls and QC services, not typed. */
   notes?: string;
+  /**
+   * The optional note for the whole posting, entered once.
+   *
+   * Stored on the operation, not copied onto the movements, and read back
+   * by every movement that operation produced. See `WarehouseMovement.notes`.
+   */
+  operationNote?: string;
   /** The browser's own key, so a retry does not post twice. */
   opId?: string;
 }

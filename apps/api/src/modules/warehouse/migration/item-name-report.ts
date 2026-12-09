@@ -46,7 +46,7 @@
  */
 import { writeFileSync } from 'node:fs';
 import { query, one, closeDb } from '../../../common/db';
-import { parseSheetDate } from '../sheets/parse-date';
+import { parseLedgerDate } from '../dates';
 import { TX, TX_TAB, ITEMS, ITEMS_TAB } from '../sheets/tabs';
 
 interface Options {
@@ -190,7 +190,7 @@ export async function buildReport(
     /* A date the parser does not recognise is counted, not dropped and not
        guessed at. A name whose every row is undated is a different problem
        from one with a clean date range, and the report should say which. */
-    const at = parseSheetDate(cells[TX.date]);
+    const at = parseLedgerDate(cells[TX.date]);
     if (!at) {
       row.undated_rows++;
     } else {

@@ -66,7 +66,7 @@ import {
 } from './approvals-rules';
 import {
   RETURN_LOCATION, RETURN_WAREHOUSES, WAREHOUSE_LOCATIONS,
-} from '../sheets/tabs';
+} from '../domain';
 
 /** The fields an edit may change. Anything else is refused, not ignored. */
 const EDITABLE = [

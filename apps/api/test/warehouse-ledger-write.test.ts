@@ -382,15 +382,22 @@ async function main() {
       warehouse: 'WH-01',
     });
 
-    /* A patch already transferred under cannot be transferred under again. */
-    const transfer = (patch: string): PostInput => ({
-      type: 'TRANSFER', lines: [{ item: CAP, quantity: 1 }],
-      warehouse: 'WH-01', location: '',
-      toWarehouse: 'WH-02', toLocation: 'Local', patch,
+    /*
+     * A patch already received under cannot be received under again.
+     *
+     * This used to be written with a transfer. A transfer's reference is
+     * issued by the ledger now -- `TRA-00001` upward, from `wh_serials` --
+     * so there is no longer a way to present the same one twice, and the
+     * guard is exercised on a workshop receipt, which still names its own
+     * patch because that patch is the job order number.
+     */
+    const workshop = (patch: string): PostInput => ({
+      type: 'RECEIVING', lines: [{ item: CAP, quantity: 1 }],
+      warehouse: 'WH-01', intoWarehouse: 'WH-03', patch,
     });
-    await post(transfer('P-30'));
+    await post(workshop('J.O 030'));
     await refuses('the same patch under the same kind is refused',
-      () => post(transfer('P-30')), /was already posted/);
+      () => post(workshop('J.O 030')), /was already posted/);
 
     /* An order already issued against cannot be issued against twice. */
     await refuses('and so is an order number already posted',

@@ -47,12 +47,11 @@
  */
 import { DateTime } from 'luxon';
 import { WarehouseSheetClient } from '../sheets/warehouse-sheet.client';
-import { config } from '../../../common/config';
 import { query, one, closeDb } from '../../../common/db';
 import { TABS_TO_EXTRACT, ExtractTab } from './tabs-to-extract';
 import { extractTab, parseArgs, assertTargetIsAllowed } from './extract';
 import { TX, TX_SHAPE } from '../sheets/tabs';
-import { parseSheetDate } from '../sheets/parse-date';
+import { parseLedgerDate } from '../dates';
 
 /** The tabs this looks at unless told otherwise. */
 const DEFAULT_SUSPECTS = ['Old Inventory', 'Clean Backup', 'Old Summury (before 5 WH)'];
@@ -110,11 +109,11 @@ export function dateOrderOf(values: Iterable<unknown>): DateOrderEvidence {
 /**
  * A day, however the cell spells it.
  *
- * `parseSheetDate` is the module's own reader and is used for everything but
+ * `parseLedgerDate` is the module's own reader and is used for everything but
  * `n/n/yyyy`, so anything the application already understands is understood
  * here identically.
  *
- * Slash dates are read here instead, because `parseSheetDate` reads them
+ * Slash dates are read here instead, because `parseLedgerDate` reads them
  * day-first and the workbook this migration reads writes them month-first.
  * Changing the module's reader would change how the running application
  * reads the live sheet, which is a behaviour change and not this function's
@@ -148,10 +147,10 @@ export function isoDay(
     return { day: null, ambiguous: false };
   }
 
-  const direct = parseSheetDate(value);
+  const direct = parseLedgerDate(value);
   if (direct) return { day: direct.toISODate(), ambiguous: false };
 
-  /* `3-Aug-2026`. A spelling `parseSheetDate` does not know, and the Real
+  /* `3-Aug-2026`. A spelling `parseLedgerDate` does not know, and the Real
      workbook's commonest of all -- 29,291 of its ledger rows. Unambiguous,
      so it is read rather than reported. */
   const dash = /^(\d{1,2})-([A-Za-z]{3,})-(\d{2,4})$/.exec(t);
@@ -211,7 +210,7 @@ async function main() {
   const suspects = opts.only ?? DEFAULT_SUSPECTS;
 
   console.log('\nLegacy tab investigation');
-  console.log(`  spreadsheet  ${config.warehouseSheets.spreadsheetId}`);
+  console.log(`  spreadsheet  ${(process.env.WAREHOUSE_SPREADSHEET_ID ?? '')}`);
   console.log(`  database     ${db}`);
   console.log(`  looking at   ${suspects.join(', ')}`);
   console.log('  writes       staging only — nothing reaches the ledger\n');
@@ -286,7 +285,7 @@ async function main() {
 
   const runId = (await one<any>(
     `INSERT INTO wh_import_runs (source, spreadsheet_id) VALUES ($1,$2) RETURNING id`,
-    [opts.source, config.warehouseSheets.spreadsheetId]))!.id as string;
+    [opts.source, (process.env.WAREHOUSE_SPREADSHEET_ID ?? '')]))!.id as string;
   console.log(`  investigation run ${runId}\n`);
 
   const findings: string[] = [];

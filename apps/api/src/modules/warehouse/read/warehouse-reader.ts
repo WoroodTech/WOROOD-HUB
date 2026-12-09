@@ -147,6 +147,14 @@ export interface MovementRow {
   location: string;
   kind: string;
   enteredBy: string;
+  /**
+   * Free text written against **this row**, where there is any.
+   *
+   * Per movement, not per posting: a receiving of four items can carry four
+   * different notes, and the screen shows each against its own item. Empty
+   * string where the row has none, which is most of them.
+   */
+  notes: string;
 }
 
 /**
@@ -243,6 +251,16 @@ export abstract class WarehouseReader {
    * **Never cached.** A cached serial is a serial two postings can share.
    */
   abstract nextReceivingSerial(): Promise<string>;
+
+  /**
+   * What the next number in a series will be. **Reads. Never allocates.**
+   *
+   * `receiving` gives `R.O 418`, `transfer` gives `TRA-00006`. The same
+   * advisory read as above and with the same rule: the screen shows it, the
+   * posting transaction takes it, and a number shown but not used must not
+   * become a gap in the register.
+   */
+  abstract nextSerial(scope: 'receiving' | 'transfer'): Promise<string>;
 
   /**
    * The next patch number for a kind of transaction — `1`, `2`, `3`, …

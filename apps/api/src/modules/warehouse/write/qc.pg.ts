@@ -48,7 +48,7 @@ import {
 import { one, query, tx } from '../../../common/db';
 import { Principal } from '../../../common/auth';
 import { AuditService } from '../../../core/core.module';
-import { WAREHOUSE_LOCATIONS } from '../sheets/tabs';
+import { WAREHOUSE_LOCATIONS } from '../domain';
 import { WarehousePgLedgerWriter } from './ledger-writer';
 import {
   HandedBackLine, QcAdjustment, QcAdjustmentInput, QcBatchView,

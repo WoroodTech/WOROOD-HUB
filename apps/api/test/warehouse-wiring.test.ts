@@ -8,17 +8,36 @@
  * that matters most:
  *
  *   **A service can satisfy its port perfectly and still be the wrong
- *   object.** `conformance.ts` proves the two implementations have the same
- *   shape. `warehouse-writer-contract.ts` proves they give the same answers.
- *   Neither can tell you that `WAREHOUSE_ROLLS` was bound to the Sheets
- *   class while `WarehouseTxWriter` was bound to PostgreSQL — which is a
- *   warehouse writing job orders to Google and movements to the ledger on
- *   the same afternoon, with nothing failing.
+ *   object.** Nothing a shape check or a behaviour check can see tells you
+ *   that `WAREHOUSE_ROLLS` was bound to the Sheets class while
+ *   `WarehouseTxWriter` was bound to PostgreSQL — which is a warehouse
+ *   writing job orders to Google and movements to the ledger on the same
+ *   afternoon, with nothing failing.
  *
- * So the real Nest container is built, every token is resolved, and what
- * came back is named. It also catches a dependency cycle, which is the one
- * class of error in this change that compiles, passes every unit test, and
- * then refuses to start the server.
+ *   That particular mistake is no longer possible: the Sheets classes are
+ *   deleted, and this suite now asserts their absence from disk as well as
+ *   from the module graph. What it still catches is the next version of it
+ *   — a provider bound to something other than the class the module's own
+ *   list names.
+ *
+ * ## What it asserts now
+ *
+ * It used to check that each of two implementations was selected by the
+ * switch that chose it. There is no switch and there is no second
+ * implementation: after the cutover on 9 December 2026 the Sheets classes
+ * were unregistered, and `WAREHOUSE_READS`, `WAREHOUSE_WRITES` and
+ * `WAREHOUSE_READ_COMPARE` were deleted from `common/config.ts`.
+ *
+ * So the question changed from *"did the switch pick the right one?"* to
+ * *"can anything reach the other one at all?"* — and that is a question with
+ * a mechanical answer. After the container is built, `require.cache` holds
+ * exactly the modules the application loaded. If no Sheets module is in it,
+ * nothing can have constructed one, whatever the environment says.
+ *
+ * The second process is still here and does more than it used to: it sets
+ * **every retired variable at once**, to the most dangerous value each ever
+ * had, and asserts the wiring is identical. A stale `api.env` on a server
+ * somewhere is the realistic version of that, and it must do nothing.
  *
  * ## Why this one runs against `dist/`
  *
@@ -33,12 +52,12 @@
  * actually runs on the server. The build is not optional and not cached:
  * a stale `dist/` would make this suite agree with code nobody is running.
  *
- * **No Google call is made.** The context is closed before the sheet
- * worker's first tick, fifteen seconds out.
+ * **No Google call is made, and none is possible.** That is the point.
  */
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
 
 const req = createRequire(resolve(process.cwd(), 'package.json'));
 
@@ -56,13 +75,52 @@ function eq(what: string, got: unknown, want: unknown) {
   console.log(`  FAIL  ${what} got ${a}, wanted ${b}`);
 }
 
-function check(what: string, ok: boolean) {
+function check(what: string, ok: boolean, detail = '') {
   if (ok) { pass++; console.log(`  ok    ${what}`); return; }
   fail++; failures.push(what);
-  console.log(`  FAIL  ${what}`);
+  console.log(`  FAIL  ${what} ${detail}`);
 }
 
 const section = (t: string) => console.log(`\n${t}`);
+
+/**
+ * The Warehouse files that talked to Google.
+ *
+ * Every one of them is deleted. This list is kept, pointed at the source
+ * tree as well as at `dist`, because "it is not loaded" and "it does not
+ * exist" are different claims and the second is the one now being made.
+ *
+ * `sheets/tabs.ts` and `sheets/warehouse-sheet.client.ts` are deliberately
+ * not here. They are tab names, column positions and a read-only reader,
+ * kept for the one-off commands under `migration/`; nothing in the running
+ * service imports either, which is asserted below.
+ */
+const DELETED_SHEET_FILES = [
+  'sheets/warehouse-reader.service',
+  'sheets/warehouse-queue.service',
+  'sheets/warehouse-worker',
+  'sheets/parse-date',
+  'read/warehouse-comparing.reader',
+  'read/comparison',
+  'write/conformance',
+  'transactions.service',
+  'rolls.service',
+  'qc.service',
+  'stages.service',
+  'returns.service',
+  'items.service',
+  'documents.service',
+  'approvals.service',
+  'costing.service',
+];
+
+/** Everything the environment used to be able to say about Warehouse storage. */
+const RETIRED_VARIABLES = {
+  WAREHOUSE_WRITES: 'sheets',
+  WAREHOUSE_READS: 'sheets',
+  WAREHOUSE_READ_COMPARE: 'on',
+  WAREHOUSE_SHEETS_MODE: 'live',
+};
 
 async function main() {
   /*
@@ -84,28 +142,26 @@ ${built.stdout}${built.stderr}`);
 
   const { NestFactory } = req('@nestjs/core');
   const { Logger } = req('@nestjs/common');
-  const { WarehouseModule } = load('modules/warehouse');
-  const ports = load('modules/warehouse/write/ports');
+  const warehouse = load('modules/warehouse');
+  const { WarehouseModule, WarehouseController } = warehouse;
   const {
     WAREHOUSE_APPROVALS, WAREHOUSE_COSTING, WAREHOUSE_DOCUMENTS,
     WAREHOUSE_ITEMS, WAREHOUSE_ORDERS, WAREHOUSE_QC, WAREHOUSE_RETURNS,
     WAREHOUSE_ROLLS, WAREHOUSE_STAGES,
-  } = ports;
+  } = load('modules/warehouse/write/ports');
   const { WarehouseTxWriter } = load('modules/warehouse/write/warehouse-writers');
   const { WarehouseReader } = load('modules/warehouse/read/warehouse-reader');
   const { config } = load('common/config');
   const { closeDb } = load('common/db');
 
-  /** Which store this process is asserting. */
-  const target = config.warehouseWrites.target;
-  /** And which one answers a read, which is a separate switch and a
-      separate step of the cutover. */
-  const readTarget = config.warehouseReads.target;
+  /** Set by the child process, which exists to prove they change nothing. */
+  const hostile = process.env.WAREHOUSE_WIRING_HOSTILE_ENV === 'true';
 
   /* Nest's own startup chatter is not the subject. */
   Logger.overrideLogger(false);
 
-  console.log(`\n=== wired for writes=${target} reads=${readTarget} ===`);
+  console.log(`\n=== PostgreSQL only${hostile
+    ? ', with every retired variable set to its worst value' : ''} ===`);
 
   const app = await NestFactory.createApplicationContext(WarehouseModule, {
     logger: false,
@@ -136,170 +192,160 @@ ${built.stdout}${built.stderr}`);
 
     section('The module builds at all');
     {
-      /*
-       * Reaching this line is the assertion.
-       *
-       * Nine new tokens, four services moved onto them, and a `forwardRef`
-       * removed: a cycle among those would throw above rather than here,
-       * with Nest naming the loop.
-       */
       check('every provider in the Warehouse module resolves', !!app);
     }
 
-    section('The switch is where it is supposed to be');
+    section('There is no switch left to set');
     {
       /*
-       * Step 5 of the approved order flips this, after the backfill is
-       * verified. A test that passed with it already flipped would be
-       * reporting a cutover nobody approved — so the default run asserts
-       * the default, and the PostgreSQL run is an explicit second process
-       * with the variable set.
+       * The variables are not merely ignored — the keys they were read into
+       * do not exist. A branch on `config.warehouseWrites.target` would now
+       * be a compile error rather than a dormant code path, which is the
+       * difference between a decision removed and a decision defaulted.
        */
-      eq('the switch reads as expected', config.warehouseWrites.target, target);
-      if (target === 'sheets') {
-        eq('and reads still come from the sheet',
-          config.warehouseReadCompare.enabled, false);
-      }
+      check('config has no warehouseWrites',
+        (config as any).warehouseWrites === undefined);
+      check('config has no warehouseReads',
+        (config as any).warehouseReads === undefined);
+      check('config has no warehouseReadCompare',
+        (config as any).warehouseReadCompare === undefined);
+
+      /* And the credential block with them. The migration commands read
+         the two values straight from the environment, where they are
+         used; a value the service never consults does not belong in the
+         service's configuration. */
+      check('config has no warehouseSheets',
+        (config as any).warehouseSheets === undefined);
+
+      /* Finance's own block is a different workbook and a different team. */
+      check('and Finance still has its own, untouched',
+        typeof (config as any).sheets?.spreadsheetId === 'string');
     }
 
-    section('Every domain is bound, and bound to the selected store');
+    section('Every domain answers with the PostgreSQL class');
     {
-      /*
-       * `orders` is the one domain with a single implementation: it was made
-       * storage-neutral rather than duplicated, so both branches of its
-       * binding are the same class. Every other token must answer with the
-       * Sheets class while the switch says sheets.
-       */
-      const expected: Array<[string, string, string]> = [
-        [WAREHOUSE_DOCUMENTS, 'WarehouseDocumentsService', 'WarehouseDocumentsPgService'],
-        [WAREHOUSE_APPROVALS, 'WarehouseApprovalsService', 'WarehouseApprovalsPgService'],
-        [WAREHOUSE_COSTING, 'WarehouseCostingService', 'WarehouseCostingPgService'],
-        [WAREHOUSE_RETURNS, 'WarehouseReturnsService', 'WarehouseReturnsPgService'],
-        [WAREHOUSE_STAGES, 'WarehouseStagesService', 'WarehouseStagesPgService'],
-        [WAREHOUSE_QC, 'WarehouseQcService', 'WarehouseQcPgService'],
-        [WAREHOUSE_ROLLS, 'WarehouseRollsService', 'WarehouseRollsPgService'],
-        [WAREHOUSE_ITEMS, 'WarehouseItemsService', 'WarehouseItemsPgService'],
-        /* One implementation, by design. See `write/conformance.ts`. */
-        [WAREHOUSE_ORDERS, 'WarehouseOrdersService', 'WarehouseOrdersService'],
+      const expected: Array<[string, string]> = [
+        [WAREHOUSE_DOCUMENTS, 'WarehouseDocumentsPgService'],
+        [WAREHOUSE_APPROVALS, 'WarehouseApprovalsPgService'],
+        [WAREHOUSE_COSTING, 'WarehouseCostingPgService'],
+        [WAREHOUSE_RETURNS, 'WarehouseReturnsPgService'],
+        [WAREHOUSE_STAGES, 'WarehouseStagesPgService'],
+        [WAREHOUSE_QC, 'WarehouseQcPgService'],
+        [WAREHOUSE_ROLLS, 'WarehouseRollsPgService'],
+        [WAREHOUSE_ITEMS, 'WarehouseItemsPgService'],
+        /* Storage-neutral, and the one domain that never needed a
+           second implementation: it reads orders from `sd_orders` and
+           posts through `WarehouseTxWriter`. */
+        [WAREHOUSE_ORDERS, 'WarehouseOrdersService'],
       ];
 
-      for (const [token, sheets, postgres] of expected) {
-        const want = target === 'postgres' ? postgres : sheets;
-        const got = app.get<any>(token, { strict: false });
+      for (const [token, want] of expected) {
         eq(`${token} answers with ${want}`,
-          got?.constructor?.name, want);
+          app.get<any>(token, { strict: false })?.constructor?.name, want);
       }
 
-      eq('and posting goes through the selected writer',
+      eq('posting goes to the ledger writer',
         app.get<any>(WarehouseTxWriter, { strict: false })?.constructor?.name,
-        target === 'postgres'
-          ? 'WarehousePgLedgerWriter' : 'WarehouseTransactionsService');
-
-      /*
-       * The read switch is a different variable and a different step.
-       *
-       * Asserted against `readTarget` rather than against the Sheets class
-       * outright, because the two switches are independent and the pairing
-       * that matters at cutover is reads=postgres with writes=sheets --
-       * PostgreSQL answering while the spreadsheet still receives every
-       * write and stays current. That is the state the rollback depends on,
-       * so it is a state this suite has to have been in.
-       */
-      eq('while the reader follows its own switch',
+        'WarehousePgLedgerWriter');
+      eq('and a read is answered from PostgreSQL',
         app.get<any>(WarehouseReader, { strict: false })?.constructor?.name,
-        readTarget === 'postgres' ? 'WarehousePgReader' : 'WarehouseReaderService');
-
-      /* Comparison is not layered under the PostgreSQL reader. Reading the
-         same database twice to report that it agrees with itself is not a
-         comparison, and the wrapper would cost every request a second
-         query to learn nothing. */
-      if (readTarget === 'postgres') {
-        eq('and comparison is not wrapped around it',
-          app.get<any>(WarehouseReader, { strict: false })?.constructor?.name
-            === 'WarehouseComparingReader', false);
-      }
+        'WarehousePgReader');
     }
 
-    section('No service holds a store the switch cannot move');
+    section('No service holds a store the module cannot see');
     {
       /*
-       * The three cross-service dependencies the write inventory named as
-       * silent paths back to Google. Each one is asserted to be the *same
-       * object* the token hands out — not merely an object of the same
-       * class, which a second instance would also be.
+       * The cross-service dependencies the write inventory named as silent
+       * paths back to Google. Each is asserted to be the *same object* the
+       * token hands out — not merely an object of the same class, which a
+       * second instance would also be.
        */
       const rolls = app.get<any>(WAREHOUSE_ROLLS, { strict: false });
       const costing = app.get<any>(WAREHOUSE_COSTING, { strict: false });
       const stages = app.get<any>(WAREHOUSE_STAGES, { strict: false });
 
       check('costing holds whatever the rolls token holds',
-        (costing as any).rolls === rolls);
-      check('and so does stages',
-        (stages as any).rolls === rolls);
+        costing.rolls === rolls);
+      check('and so does stages', stages.rolls === rolls);
 
-      /*
-       * The third was not a path at all. `WarehouseRollsService` took
-       * `WarehouseDocumentsService` in its constructor and never called it;
-       * the dependency is gone rather than rewired.
-       *
-       * On the PostgreSQL side there *is* a documents dependency, and it is
-       * meant to be there: `rolls.pg` adapts `documents.pg.documentPrint`
-       * rather than keeping a second copy of the register.
-       */
-      if (target === 'sheets') {
-        check('the Sheets rolls service holds no documents service at all',
-          (rolls as any).docs === undefined);
-      } else {
-        eq('the PostgreSQL rolls service adapts the documents one',
-          (rolls as any).documents?.constructor?.name,
-          'WarehouseDocumentsPgService');
-      }
+      /* `rolls.pg` adapts `documents.pg.documentPrint` rather than keeping a
+         second copy of the register. */
+      eq('the rolls service adapts the documents one',
+        rolls.documents?.constructor?.name, 'WarehouseDocumentsPgService');
     }
 
-    section('The two one-off repairs stay on the sheet, deliberately');
+    section('The sheet-only operations are gone from the port and the routes');
     {
       /*
-       * `qc.backfill` and `rolls.migrateJobOrderSerials` are repairs aimed
-       * at historical sheet rows — run by hand, with no meaning against a
-       * ledger the backfill wrote correctly. They are outside every port
-       * and reached through their own injections, which is what keeps them
-       * from being quietly carried into the PostgreSQL path.
+       * `qc.backfill` and `rolls.migrateJobOrderSerials` were one-off
+       * repairs aimed at historical sheet rows. They were reached by
+       * injecting the Sheets class past the port, which is exactly the
+       * shape this change exists to remove. Neither the method nor the
+       * route survives.
        */
       const rolls = app.get<any>(WAREHOUSE_ROLLS, { strict: false });
       const qc = app.get<any>(WAREHOUSE_QC, { strict: false });
 
-      if (target === 'postgres') {
-        /*
-         * This is the assertion that matters: once writes are on
-         * PostgreSQL, neither repair can be reached through its port at
-         * all. The controller holds the Sheets class separately for them,
-         * so they stay available by hand and cannot be invoked by accident
-         * against a ledger they would corrupt.
-         */
-        check('migrateJobOrderSerials cannot be reached through the port',
-          typeof rolls.migrateJobOrderSerials !== 'function');
-        check('nor backfill through the quality port',
-          typeof qc.backfill !== 'function');
-      } else {
-        check('the Sheets rolls service still carries migrateJobOrderSerials',
-          typeof rolls.migrateJobOrderSerials === 'function');
-        check('and the Sheets quality service still carries backfill',
-          typeof qc.backfill === 'function');
+      check('migrateJobOrderSerials is not on the rolls port',
+        typeof rolls.migrateJobOrderSerials !== 'function');
+      check('backfill is not on the quality port',
+        typeof qc.backfill !== 'function');
+
+      const gone = [
+        'sheetStatus', 'sheetHealth', 'refresh',
+        'rebuildReadingTabs', 'qcBackfill', 'migrateSerials',
+      ];
+      for (const route of gone) {
+        check(`the controller has no ${route} handler`,
+          typeof WarehouseController.prototype[route] !== 'function');
       }
+
+      /* `documentPrint` was the orphan that was genuinely needed, so it
+         joined the port rather than being reached past it. */
+      check('documentPrint is still reachable through the port',
+        typeof rolls.documentPrint === 'function');
     }
 
-    section('The two that are on the port answer on both sides');
+    section('Nothing that talks to Google is loaded, or on disk at all');
     {
       /*
-       * `documentPrint` and `refreshReadingTabs` were the other two orphans.
-       * Both routes are live, so both had to join the port rather than be
-       * reached past it — see `ORPHANS` in `write/ports.ts`.
+       * Two claims, and the second is the stronger one.
+       *
+       * `require.cache` is every module this process has loaded. The
+       * container has been built, so every provider has been constructed
+       * and every import followed: a module absent from that list cannot
+       * have an instance and cannot be reached by any route. That was the
+       * whole assertion while the files were still on disk.
+       *
+       * They are not on disk now. So this also asserts the source file is
+       * gone -- which no env value, no provider list and no future import
+       * can undo.
        */
-      const rolls = app.get<any>(WAREHOUSE_ROLLS, { strict: false });
-      check('documentPrint is reachable through the port',
-        typeof rolls.documentPrint === 'function');
-      check('and so is refreshReadingTabs',
-        typeof rolls.refreshReadingTabs === 'function');
+      const loaded = Object.keys(req.cache ?? {})
+        .map((f) => f.split('\\').join('/'));
+
+      for (const m of DELETED_SHEET_FILES) {
+        const hits = loaded.filter((f) =>
+          f.endsWith(`/dist/modules/warehouse/${m}.js`));
+        check(`${m} is not loaded`, hits.length === 0, hits.join(', '));
+        check(`${m} is not on disk`,
+          !existsSync(resolve(__dirname, `../src/modules/warehouse/${m}.ts`)));
+      }
+
+      /* Said positively too, so the assertions above cannot pass merely
+         because the paths stopped matching anything. */
+      check('the module graph really was loaded from dist',
+        loaded.some((f) => f.endsWith('/dist/modules/warehouse/index.js')));
+
+      /* The two files kept for the migration commands. Present on disk,
+         and not pulled into the running service by anything. */
+      for (const kept of ['sheets/tabs', 'sheets/warehouse-sheet.client']) {
+        check(`${kept} is still there for the migration tooling`,
+          existsSync(resolve(__dirname, `../src/modules/warehouse/${kept}.ts`)));
+      }
+      check('and the sheet client is not loaded by the service',
+        !loaded.some((f) => f.endsWith(
+          '/dist/modules/warehouse/sheets/warehouse-sheet.client.js')));
     }
   } finally {
     await app.close();
@@ -307,50 +353,45 @@ ${built.stdout}${built.stderr}`);
   }
 
   /*
-   * The other branch, in its own process.
+   * The same questions again, in a process that has been lied to.
    *
-   * `config` is read once at import, so the two targets cannot be checked
-   * in one process without lying about how the application reads its own
-   * settings. A child with the variable set is the honest way to ask the
-   * question — and asking it is the point: the whole binding exists to be
-   * flipped, and a binding nobody has ever flipped is a binding nobody has
-   * tested.
+   * `config` is read once at import, so the only honest way to ask what a
+   * stale deployment would do is to be one. The child sets every retired
+   * variable to the value that used to be most consequential — writes and
+   * reads pointed back at the Sheet, comparison on, the worker live — and
+   * asserts the wiring is byte-for-byte the same.
    *
-   * Two children, because there are two switches and they move at different
-   * steps of the cutover: `WAREHOUSE_WRITES` at the point of no return, and
-   * `WAREHOUSE_READS` before it. Each child sets one and leaves the other
-   * alone, which is also the guard against recursion -- neither child sees
-   * both at their defaults, so neither spawns children of its own.
+   * The marker, not the variables, is what stops it recursing.
    */
-  for (const extra of (target === 'sheets' && readTarget === 'sheets')
-    ? [{ WAREHOUSE_WRITES: 'postgres' }, { WAREHOUSE_READS: 'postgres' }]
-    : []) {
-    const label = Object.keys(extra)[0];
+  if (!hostile) {
     const { status, stdout, stderr } = spawnSync(
       process.execPath,
       /* The same TypeScript loader this process is running under: the
          child is this file again, not a compiled copy of it. */
       ['--import', 'tsx', process.argv[1]],
       {
-        env: { ...process.env, ...extra },
+        env: {
+          ...process.env,
+          ...RETIRED_VARIABLES,
+          WAREHOUSE_WIRING_HOSTILE_ENV: 'true',
+        },
         encoding: 'utf8',
       });
 
     const out = `${stdout ?? ''}${stderr ?? ''}`;
-    /* The child's own lines, so a failure in it reads here. */
-    for (const line of out.split(/\r?\n/)) {
-      if (line.trim()) console.log(line.replace(/^/, '  │ '));
+    for (const li of out.split(/\r?\n/)) {
+      if (li.trim()) console.log(li.replace(/^/, '  │ '));
     }
 
     const m = out.match(/(\d+) assertions: (\d+) passed, (\d+) failed/);
-    check(`the ${label}=postgres branch was checked too`, !!m);
+    check('the stale-environment branch was checked too', !!m);
     if (m) {
       pass += Number(m[2]);
       fail += Number(m[3]);
-      if (Number(m[3])) failures.push(`the ${label}=postgres wiring run`);
+      if (Number(m[3])) failures.push('the stale-environment wiring run');
     }
     if (status !== 0 && m && !Number(m[3])) {
-      check(`the ${label}=postgres wiring run exited cleanly`, false);
+      check('the stale-environment run exited cleanly', false);
     }
   }
 

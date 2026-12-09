@@ -38,7 +38,7 @@ import { query, tx } from '../../../common/db';
 import { Principal } from '../../../common/auth';
 import { AuditService } from '../../../core/core.module';
 import { WarehouseReader } from '../read/warehouse-reader';
-import { counts } from '../sheets/tabs';
+import { counts } from '../domain';
 import { WAREHOUSE_ROLLS, WarehouseRollsPort } from './ports';
 import { CostUpdate, costEntries } from './costing-rules';
 

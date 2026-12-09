@@ -30,8 +30,43 @@
  */
 import type { Principal } from '../../../common/auth';
 import type { PostInput } from './posting-rules';
+import { RECEIVING_WAREHOUSE, TX_TYPES } from '../domain';
 
 export type { PostInput };
+
+/**
+ * The nine kinds of movement, as the forms need to see them.
+ *
+ * Storage-neutral and always was: it is `TX_TYPES` turned into what a form
+ * can read, with no ledger in it anywhere. It sat on the Sheets writer
+ * because that was the only writer when it was written, and the controller
+ * reached past its own port to call it — which is how a method with no
+ * storage in it came to be a reason to keep a Sheets service registered.
+ */
+export function movementKinds() {
+  return Object.entries(TX_TYPES).map(([key, t]) => ({
+    key,
+    kind: t.kind,
+    mode: t.mode,
+    needsOrder: !!t.order,
+    needsLocation: !!t.locationRequired,
+    duplicateBy: t.dup ?? null,
+    managerOnly: !!t.managerOnly,
+    /*
+     * What the server decides, so the form does not ask for it.
+     *
+     * The first pass enforced these in `post()` and left the form drawing
+     * a warehouse picker and a patch field anyway — whatever somebody
+     * typed was silently discarded, which looks exactly like the rule not
+     * working. Stated here, the form can hide what it cannot change.
+     */
+    fixedWarehouse: key === 'RECEIVING' ? RECEIVING_WAREHOUSE : null,
+    /* A supplier receiving takes `R.O nnn`; a transfer takes `TRA-nnnnn`.
+       Both are issued inside the posting transaction, so the form shows the
+       number and does not offer to change it. */
+    serialIssued: key === 'RECEIVING' || key === 'TRANSFER',
+  }));
+}
 
 /**
  * What a posting answers with — the same shape from either implementation.
@@ -46,10 +81,14 @@ export interface PostResult {
   /**
    * The ids this posting produced.
    *
-   * On the Sheets path these are `wh_sheet_events` rows waiting to be
-   * written to Google. On the PostgreSQL path they are the `wh_movements`
-   * rows themselves, already durable — same shape, and a strictly better
-   * thing to be holding.
+   * The `wh_movements` rows this posting wrote, already durable when the
+   * reply leaves — or, for a posting that moves nothing by design
+   * (`Cancelled`), the `wh_operations` row that records it.
+   *
+   * They were `wh_sheet_events` ids once, when a queue still carried
+   * movements to Google and "posted" meant "queued". `GET post-status`
+   * went on looking them up in that table after the queue was gone, which
+   * is what made a committed return read as a failure on 9 December 2026.
    */
   events: string[];
   rows: number;

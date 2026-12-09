@@ -441,11 +441,21 @@ export class WarehousePgReader extends WarehouseReader {
               w.code                               AS warehouse,
               COALESCE(l.name, '')                 AS location,
               COALESCE(m.kind, '')                 AS kind,
-              COALESCE(m.entered_by_name, '')      AS entered_by
+              COALESCE(m.entered_by_name, '')      AS entered_by,
+              -- The note the operation carries, and the row's own only
+              -- where there is no operation note. A note typed when
+              -- posting is stored once on wh_operations (0086) and
+              -- reached from here through operation_id, so every movement
+              -- one Receiving produced shows the same words and a
+              -- correction is one UPDATE. m.notes is the per-row
+              -- annotation imported from ledger column Q on 35,520 rows;
+              -- it is the fallback, so history reads as it always did.
+              COALESCE(NULLIF(o.note, ''), m.notes, '') AS notes
          FROM wh_movements m
          JOIN cat_items     i ON i.id = m.item_id
          JOIN wh_warehouses w ON w.id = m.warehouse_id
          LEFT JOIN wh_locations l ON l.id = m.location_id
+         LEFT JOIN wh_operations o ON o.id = m.operation_id
         ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
         ORDER BY m.business_date DESC NULLS LAST,
                  m.source_row DESC NULLS LAST,
@@ -477,6 +487,7 @@ export class WarehousePgReader extends WarehouseReader {
       location: r.location,
       kind: r.kind,
       enteredBy: r.entered_by,
+      notes: r.notes,
     }));
   }
 
@@ -489,15 +500,17 @@ export class WarehousePgReader extends WarehouseReader {
    * The padding is widened rather than truncated when a series outgrows it,
    * which is `wh_serials`' own rule: `R.O 999` is followed by `R.O 1000`.
    */
-  async nextReceivingSerial(): Promise<string> {
+  nextReceivingSerial(): Promise<string> { return this.nextSerial('receiving'); }
+
+  async nextSerial(scope: 'receiving' | 'transfer'): Promise<string> {
     const row = await this.first<any>(
       `SELECT prefix, pad_width, next_value
-         FROM wh_serials WHERE scope = 'receiving'`);
+         FROM wh_serials WHERE scope = $1`, [scope]);
     if (!row) {
       throw new Error(
-        'The receiving serial counter is missing from wh_serials. It is '
-        + 'seeded by 0052 and re-seeded by the backfill; a database without '
-        + 'it cannot say what the next serial is.');
+        `The ${scope} serial counter is missing from wh_serials. `
+        + 'Receiving is seeded by 0052 and transfer by 0087; a database '
+        + 'without the row cannot say what the next number is.');
     }
     const n = String(row.next_value);
     return `${row.prefix}${n.padStart(Number(row.pad_width), '0')}`;
