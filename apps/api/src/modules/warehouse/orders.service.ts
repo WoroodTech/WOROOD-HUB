@@ -16,6 +16,8 @@ import {
   BadRequestException, Injectable, Logger, NotFoundException,
 } from '@nestjs/common';
 import { one, query } from '../../common/db';
+import type { Channel } from '../../common/config';
+import { ShopContext } from '../sales-dashboard/analytics/snapshot.service';
 import { Principal } from '../../common/auth';
 import { AuditService } from '../../core/core.module';
 import { WarehouseReader } from './read/warehouse-reader';
@@ -30,6 +32,21 @@ import {
 
 /** Everything sold leaves from here. */
 export const SELLING_WAREHOUSE = 'WH-02';
+
+/**
+ * The shelf a Global sale comes off, and the only one.
+ *
+ * Naming it on the posting is what makes the allocation strict: `post`
+ * resolves a named location to a shelf id, and `planWithdrawals` weighs a
+ * posting that named its shelf against that shelf alone and takes it off
+ * that shelf alone. There is no second allocator for Global -- this is the
+ * branch every kind of posting except a sale has always taken.
+ */
+export const GLOBAL_SHELF = 'Global';
+
+/** How a store is named to somebody reading an error message. */
+export const label = (channel: Channel) =>
+  channel === 'GLOBAL' ? 'Global' : 'Local';
 
 /**
  * An order pulled back in Shopify is not stock that left the building.
@@ -220,7 +237,21 @@ export interface OrderLine {
 
 export interface PatchOrder {
   reference: string;
-  /** Local or Global, which decides which order column the row carries. */
+  /**
+   * The store the keeper selected before searching.
+   *
+   * Sent back with the order so posting can resolve the same reference in
+   * the same store the screen did. Optional on the wire for one release so a
+   * patch saved before this field existed still posts, and absent means
+   * LOCAL -- which is what every patch saved before now was.
+   */
+  store?: Channel;
+  /**
+   * Local or Global, which decides which order column the row carries.
+   *
+   * Derived from `store`, never from currency, and recomputed on the server
+   * at posting time rather than taken from the body.
+   */
   scope: 'local' | 'global';
   lines: OrderLine[];
   /**
@@ -249,6 +280,10 @@ export class WarehouseOrdersService {
      */
     private readonly txWriter: WarehouseTxWriter,
     private readonly audit: AuditService,
+    /* The same resolver the sales module uses, rather than a second one
+       here. It already knows how to refuse an ambiguous or missing store,
+       and two implementations of that would be two chances to disagree. */
+    private readonly shops: ShopContext,
   ) {}
 
   /**
@@ -350,28 +385,58 @@ export class WarehouseOrdersService {
    * Lines the catalogue does not know are returned anyway, marked. Hiding
    * them would mean an order that looks complete and is not.
    */
-  async lookup(reference: string): Promise<PatchOrder & { found: true }> {
+  async lookup(
+    reference: string, channel: Channel,
+  ): Promise<PatchOrder & { found: true }> {
     const ref = String(reference ?? '').trim();
     if (!ref) throw new BadRequestException('Enter the order number.');
+
+    /* Which store is asked for, never inferred.
+     *
+     * The same reference exists in both stores -- Shopify numbers each shop's
+     * orders from its own sequence, so #1001 is an ordinary name in both --
+     * and there is no property of the number that says which one is meant.
+     * Guessing produces the wrong order's lines and books stock against them,
+     * which is indistinguishable from a correct posting afterwards. */
+    const shop = await this.shops.get(channel);
 
     /* Shopify order names carry a #; people type it either way. */
     const bare = ref.replace(/^#/, '');
 
-    /* Only what the patch needs: the order's own id, the name to show, and
-       the currency that decides its market. The shop was joined in for a
-       `domain` column that does not exist on `sd_shops` — nothing read it,
-       and every lookup failed on the join rather than on anything real. */
+    /* Scoped to the selected store, and shaped to match sd_orders_shop_name_idx
+       -- (shop_id, lower(ltrim(name,'#'))) WHERE deleted_at IS NULL -- which
+       0092 added for exactly this query.
+
+       TWO rows are fetched where one is wanted. The old query took the newest
+       of whatever matched and said nothing, so a duplicated name inside one
+       store silently resolved to one of them. Within a store that is a
+       data-integrity fault, not a choice to be made quietly; it is refused
+       below. */
     const orders = await query<any>(
-      `SELECT o.id, o.name, o.currency_code, o.fulfillment_status, o.cancelled_at
+      `SELECT o.id, o.name, o.currency_code, o.fulfillment_status,
+              o.cancelled_at, o.shopify_created_at
          FROM sd_orders o
-        WHERE o.name = $1 OR o.name = $2
+        WHERE o.shop_id = $1
+          AND lower(ltrim(o.name, '#')) = lower($2)
+          AND o.deleted_at IS NULL
         ORDER BY o.shopify_created_at DESC
-        LIMIT 1`, [ref, `#${bare}`]);
+        LIMIT 2`, [shop.id, bare]);
 
     if (!orders.length) {
       throw new NotFoundException(
-        `No order called ${ref}. Check the number on the sheet — it is the `
-        + 'order name as Shopify shows it.');
+        `No order called ${ref} in the ${label(channel)} store. Check the `
+        + 'number on the sheet, and that the right store is selected — it is '
+        + 'the order name as Shopify shows it.');
+    }
+
+    if (orders.length > 1) {
+      /* Two orders with one name inside a single store. Nothing here can
+         decide which was meant, and booking the wrong one takes stock off
+         the shelf for an order that did not ship. */
+      throw new BadRequestException(
+        `${ref} matches more than one order in the ${label(channel)} store. `
+        + 'That should not be possible and needs looking at before anything '
+        + 'is booked against it. Nothing was added to the patch.');
     }
 
     const order = orders[0];
@@ -463,12 +528,19 @@ export class WarehouseOrdersService {
     }
 
     /*
-     * The currency says which market, and which market says which order
-     * column the ledger row carries — the sheet keeps local and global
-     * order numbers apart.
+     * The STORE says which market. Not the currency.
+     *
+     * This read `order.currency_code === 'EGP' ? 'local' : 'global'`, which
+     * is wrong in both directions and quietly: a Local order priced in USD
+     * was booked as global and came off the Global shelf, and a Global order
+     * priced in EGP came off Local. Currency is a property of how an order
+     * was paid for; the store is the property being asked about. A shop can
+     * sell in several currencies and both can sell in one.
+     *
+     * The selected store decides it, which is also what makes the shelf
+     * decision below defensible -- they are now the same fact, read once.
      */
-    const scope: 'local' | 'global' = order.currency_code === 'EGP'
-      ? 'local' : 'global';
+    const scope: 'local' | 'global' = channel === 'GLOBAL' ? 'global' : 'local';
 
     /*
      * Resolve first, then take the sets apart.
@@ -542,6 +614,9 @@ export class WarehouseOrdersService {
     return {
       found: true,
       reference: order.name,
+      /* Sent back so the patch can be posted against the same store it was
+         found in, without the screen having to remember or re-assert it. */
+      store: channel,
       scope,
       lines: expansion.lines.map((l) => {
         /* Only an unmatched line has a question attached: a line that
@@ -583,9 +658,14 @@ export class WarehouseOrdersService {
     /* No reference twice on one patch. */
     const seen = new Set<string>();
     for (const o of orders) {
-      const key = o.reference.trim().toLowerCase();
+      /* Keyed by store as well as reference. The same number in two stores
+         is two different orders and both may legitimately be on one patch;
+         keying on the reference alone would refuse the second. */
+      const key = `${o.store ?? 'LOCAL'}:${o.reference.trim().toLowerCase()}`;
       if (seen.has(key)) {
-        throw new BadRequestException(`${o.reference} is on this patch twice.`);
+        throw new BadRequestException(
+          `${o.reference} is on this patch twice for the `
+          + `${label(o.store ?? 'LOCAL')} store.`);
       }
       seen.add(key);
     }
@@ -610,7 +690,9 @@ export class WarehouseOrdersService {
        * same function again is the only way the door and the screen cannot
        * drift apart — and it is the door that matters.
        */
-      const live = await this.lookup(o.reference);
+      /* In the store the screen used. `store` is the keeper's selection and
+         is the only thing that says which #1001 is meant. */
+      const live = await this.lookup(o.reference, o.store ?? 'LOCAL');
 
       const allowed = new Map<string, number>();
       for (const l of live.lines) {
@@ -729,19 +811,50 @@ export class WarehouseOrdersService {
 
     for (const o of orders) {
       const ref = orderNumber(o.reference);
+      /* Re-derived here from the selected store rather than read off the
+         body. `scope` arrives in the request and a request can say anything;
+         the market a sale is counted in and the shelf it comes off are not
+         things the browser gets to assert. The lookup above already proved
+         this reference exists in this store. */
+      const channel: Channel = o.store ?? 'LOCAL';
+      const scope: 'local' | 'global' = channel === 'GLOBAL' ? 'global' : 'local';
       const posted = await this.txWriter.post(p, {
         type: 'NEW_ORDER',
         warehouse: SELLING_WAREHOUSE,
         patch,
         /* Local and global order numbers are different columns, and which
-           one it is decides the market the sale is counted in. */
-        ...(o.scope === 'global'
-          ? { globalOrder: ref } : { nationalOrder: ref }),
+           one it is decides the market the sale is counted in.
+         *
+         * A global sale also NAMES ITS SHELF, and that is the whole of the
+         * strict allocation. `post` resolves `location` to a shelf id, and
+         * `planWithdrawals` takes the branch it has always taken for a
+         * posting that named one: weigh the line against that shelf, take it
+         * off that shelf, no fallback. So Global cannot spill onto Local --
+         * not because a rule forbids it, but because the other shelves are
+         * never looked at. Short stock raises before anything is written,
+         * inside the same transaction as the rest of the patch, so there is
+         * no partial deduction to unwind.
+         *
+         * A local sale names no shelf and keeps the spill it has always had:
+         * Local first, then whatever else WH-02 holds. That behaviour is
+         * shipped, the business asked for it to be preserved, and nothing
+         * here touches it. */
+        ...(scope === 'global'
+          ? { globalOrder: ref, location: GLOBAL_SHELF }
+          : { nationalOrder: ref }),
         lines: o.lines.map((l) => ({ item: l.item, quantity: l.quantity })),
         /* Derived from the order itself, so a retry after a dropped
            connection posts it once however many times the button is
            pressed. The reference is what `NEW_ORDER` deduplicates on. */
-        opId: `neworder:${ref}`.replace(/[^0-9a-zA-Z:.-]/g, '-'),
+        /* Global gets its own prefix; Local keeps exactly the key it has
+           always had. `neworder:1001` would be the same string for Local
+           #1001 and Global #1001, and the second would be absorbed as a
+           retry of the first and silently not posted. Giving BOTH stores a
+           new prefix would be the worse fix: every Local order already in
+           the ledger under the old key would become postable a second time. */
+        opId: (scope === 'global'
+          ? `neworder:global:${ref}` : `neworder:${ref}`)
+          .replace(/[^0-9a-zA-Z:.-]/g, '-'),
       }, false);
 
       events.push(...posted.events);

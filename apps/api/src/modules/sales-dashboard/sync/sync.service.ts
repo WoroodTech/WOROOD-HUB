@@ -7,7 +7,7 @@
  * bound on how long a missed webhook can go unnoticed.
  */
 import { NotFoundException, ConflictException, BadRequestException, Body, Controller, Get, Injectable, Logger, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
-import { config } from '../../../common/config';
+import { config, stores } from '../../../common/config';
 import { DateTime } from 'luxon';
 import { query, one, tx } from '../../../common/db';
 import { CurrentUser, Permissions, type Principal } from '../../../common/auth';
@@ -15,7 +15,7 @@ import { AuditService } from '../../../core/core.module';
 import { NotificationsService } from '../../../core/core.module';
 import { ShopContext } from '../analytics/snapshot.service';
 import { SnapshotService } from '../analytics/snapshot.service';
-import { ShopifyService, redis } from '../shopify/shopify.service';
+import { ShopifyService, ShopifyRegistry, redis } from '../shopify/shopify.service';
 import { WEBHOOK_TOPICS } from '../webhooks/topics';
 import { BackfillService } from './backfill.service';
 import {
@@ -25,6 +25,7 @@ import {
 import { AbandonedCheckoutService } from './abandoned-checkout.service';
 import { StoreCreditService } from './store-credit.service';
 import { PERMISSIONS, SyncHealthResponse } from '../../../contract';
+import type { Channel } from '../../../common/config';
 import { MAX_ATTEMPTS } from '../webhooks/webhook-lifecycle';
 import type { FailedWebhookEventsResponse, ReplayWebhookEventResponse } from '../../../contract';
 
@@ -41,7 +42,25 @@ export class SyncService {
     private snapshots: SnapshotService,
     private notifications: NotificationsService,
     private backfills: BackfillService,
+    private registry: ShopifyRegistry,
   ) {}
+
+  /**
+   * The Shopify client for one store.
+   *
+   * For LOCAL the registry hands back the very object `this.shopify.source`
+   * is -- it was seeded with it -- so this is the same client the Local paths
+   * have always used, reached by name instead of by assumption. Nothing about
+   * Local's credentials, token handling, rate limiting or health changes.
+   *
+   * For any other store it is that store's own client, with its own token
+   * manager, its own cost governor and its own health tracker. That is what
+   * keeps one store's throttling or outage off the other's path: they share
+   * no budget and no breaker.
+   */
+  private client(channel: Channel = 'LOCAL') {
+    return this.registry.for(channel);
+  }
 
   /** Upsert path shared by the backfill and by reconciliation, so an order
    *  written by either takes exactly the same route into the mirror. */
@@ -127,8 +146,8 @@ export class SyncService {
     };
   }
 
-  async upsertOrders(orders: any[]): Promise<number> {
-    const shop = await this.shops.get();
+  async upsertOrders(orders: any[], channel: Channel = 'LOCAL'): Promise<number> {
+    const shop = await this.shops.get(channel);
     let n = 0;
     /* Collected as we go and recomputed once at the end. Lifetime spend depends
        on the orders written in this batch, so it cannot be part of the customer
@@ -450,7 +469,7 @@ export class SyncService {
        Marked here rather than given a job of its own, because that is the
        truth: a customer is current because the orders that touched them are. */
     if (touchedCustomers.size) {
-      await this.markSync('customers', touchedCustomers.size);
+      await this.markSync('customers', touchedCustomers.size, undefined, undefined, undefined, channel);
     }
 
     return n;
@@ -464,10 +483,11 @@ export class SyncService {
    * "Live order paging runs through BackfillService, not here" and no such
    * service existed, so the initial sync simply did not work.
    */
-  async backfill(since?: string): Promise<number> {
-    if (this.shopify.source.kind !== 'live') {
-      const orders = await this.shopify.source.orders();
-      return this.upsertOrders(orders);
+  async backfill(since?: string, channel: Channel = 'LOCAL'): Promise<number> {
+    const source = this.client(channel);
+    if (source.kind !== 'live') {
+      const orders = await source.orders();
+      return this.upsertOrders(orders, channel);
     }
 
     const shop = await this.shops.get();
@@ -592,11 +612,15 @@ export class SyncService {
    * and does not advance on its own, so the quarterly version bump has to
    * re-run this.
    */
-  async registerWebhooks(): Promise<{ created: string[]; existing: string[]; skipped?: string }> {
-    if (this.shopify.source.kind !== 'live') {
+  async registerWebhooks(
+    channel: Channel = 'LOCAL',
+  ): Promise<{ created: string[]; existing: string[]; skipped?: string }> {
+    const source = this.client(channel);
+    const store = stores[channel];
+    if (source.kind !== 'live') {
       return { created: [], existing: [], skipped: 'Shopify source is not live' };
     }
-    if (!config.shopify.webhookBaseUrl) {
+    if (!store.webhookBaseUrl) {
       /* Refusing is the right move. A subscription pointing at an unreachable
          address fails eight times over about four hours and is then deleted by
          Shopify automatically -- leaving a dashboard that looks healthy and
@@ -605,10 +629,14 @@ export class SyncService {
                skipped: 'SHOPIFY_WEBHOOK_BASE_URL is not set — Shopify cannot reach localhost' };
     }
 
+    /* One endpoint serves both stores. It does not need to be two: the
+       ingress reads the shop domain Shopify stamps on each delivery and
+       verifies it against that store's secret, so the deliveries separate
+       themselves on arrival rather than by URL. */
     const callbackUrl =
-      `${config.shopify.webhookBaseUrl.replace(/\/$/, '')}/api/v1/sales/webhooks/shopify`;
+      `${store.webhookBaseUrl.replace(/\/$/, '')}/api/v1/sales/webhooks/shopify`;
 
-    const current = await this.shopify.source.graphql<any>(
+    const current = await source.graphql<any>(
       `{ webhookSubscriptions(first: 100) {
            nodes { id topic endpoint { ... on WebhookHttpEndpoint { callbackUrl } } } } }`);
     const nodes = current?.webhookSubscriptions?.nodes ?? [];
@@ -627,7 +655,7 @@ export class SyncService {
       const enumName = topic.toUpperCase().replace(/\//g, '_');
       if (already.has(enumName)) { existing.push(enumName); continue; }
 
-      const res = await this.shopify.source.graphql<any>(
+      const res = await source.graphql<any>(
         `mutation($topic: WebhookSubscriptionTopic!, $sub: WebhookSubscriptionInput!) {
            webhookSubscriptionCreate(topic: $topic, webhookSubscription: $sub) {
              webhookSubscription { id topic }
@@ -652,7 +680,7 @@ export class SyncService {
             `No subscriptions were created. Check SHOPIFY_WEBHOOK_BASE_URL — it ` +
             `must be a public HTTPS hostname, and the API must be restarted ` +
             `after changing it.`);
-          await this.markSync('webhooks', 0, message);
+          await this.markSync('webhooks', 0, message, undefined, undefined, channel);
           return { created, existing, skipped: message };
         }
 
@@ -663,7 +691,8 @@ export class SyncService {
     }
 
     this.log.log(`webhooks: ${created.length} created, ${existing.length} already present`);
-    await this.markSync('webhooks', created.length + existing.length);
+    await this.markSync('webhooks', created.length + existing.length,
+                        undefined, undefined, undefined, channel);
     return { created, existing };
   }
 
@@ -682,13 +711,15 @@ export class SyncService {
    * daylight saving and a store can be re-denominated -- so this is a sync
    * step rather than a one-time seed value.
    */
-  async syncShopSettings(): Promise<{ currency: string; timezone: string; name: string }> {
-    if (this.shopify.source.kind !== 'live') {
-      const shop = await this.shops.get();
+  async syncShopSettings(
+    channel: Channel = 'LOCAL',
+  ): Promise<{ currency: string; timezone: string; name: string }> {
+    if (this.client(channel).kind !== 'live') {
+      const shop = await this.shops.get(channel);
       return { currency: shop.currency_code, timezone: shop.iana_timezone, name: shop.name };
     }
 
-    const data = await this.shopify.source.graphql<any>(
+    const data = await this.client(channel).graphql<any>(
       `{ shop { name myshopifyDomain currencyCode ianaTimezone
                 plan { displayName } } }`);
     const sh = data?.shop;
@@ -772,8 +803,8 @@ export class SyncService {
    * whether the dashboard is finished. It was written down and never run,
    * because running it by hand means three queries in two places.
    */
-  async reconcileCheck(date: string) {
-    const shop = await this.shops.get();
+  async reconcileCheck(date: string, channel: Channel = 'LOCAL') {
+    const shop = await this.shops.get(channel);
     const tz = shop.iana_timezone || 'Africa/Cairo';
     const day = DateTime.fromISO(date, { zone: tz });
     if (!day.isValid) throw new BadRequestException(`${date} is not a real date`);
@@ -809,8 +840,8 @@ export class SyncService {
      * mistakes and which nearly sent a correct mirror back for a re-backfill.
      */
     let shopifyOrders: number | null = null;
-    if (this.shopify.source.kind === 'live') {
-      const d = await this.shopify.source.graphql<any>(
+    if (this.client(channel).kind === 'live') {
+      const d = await this.client(channel).graphql<any>(
         `query($q: String!) { ordersCount(query: $q) { count } }`,
         { q: `created_at:>='${start.toISOString()}' created_at:<='${end.toISOString()}'` },
       ).catch(() => null);
@@ -881,17 +912,18 @@ export class SyncService {
 
   /** Shopify's own order count, for deciding whether the mirror is complete.
    *  Null when it cannot be asked, so the caller can tell "no" from "unknown". */
-  async shopifyOrderCount(): Promise<number | null> {
-    if (this.shopify.source.kind !== 'live') return null;
-    const d = await this.shopify.source.graphql<any>('{ ordersCount { count } }');
+  async shopifyOrderCount(channel: Channel = 'LOCAL'): Promise<number | null> {
+    const source = this.client(channel);
+    if (source.kind !== 'live') return null;
+    const d = await source.graphql<any>('{ ordersCount { count } }');
     const n = d?.ordersCount?.count;
     return typeof n === 'number' ? n : null;
   }
 
   /** Record that the history is present without re-importing it -- for an
    *  install that backfilled before the dedicated row existed. */
-  async markBackfilled(count: number): Promise<void> {
-    await this.markSync('orders_backfill', count);
+  async markBackfilled(count: number, channel: Channel = 'LOCAL'): Promise<void> {
+    await this.markSync('orders_backfill', count, undefined, undefined, undefined, channel);
   }
 
   /** Public entry point for the detached runner above. */
@@ -903,8 +935,11 @@ export class SyncService {
   }
 
   get sourceKind() { return this.shopify.source.kind; }
+  sourceKindFor(channel: Channel = 'LOCAL') { return this.client(channel).kind; }
   tokenStatus() { return this.shopify.tokens.status(); }
-  ping() { return this.shopify.source.ping(); }
+  /** Prove one store's credentials end to end. Returns the shop, plan and
+   *  granted scopes -- never a token or a secret, so it is safe to log. */
+  ping(channel: Channel = 'LOCAL') { return this.client(channel).ping(); }
 
   /**
    * Recompute lifetime spend for a set of customers.
@@ -993,10 +1028,10 @@ export class SyncService {
    * re-covers the same ground next time instead of leaving a hole nobody can
    * see.
    */
-  async reconcile(): Promise<number> {
-    if (this.shopify.source.kind !== 'live') return 0;
+  async reconcile(channel: Channel = 'LOCAL'): Promise<number> {
+    if (this.client(channel).kind !== 'live') return 0;
 
-    const shop = await this.shops.get();
+    const shop = await this.shops.get(channel);
     const state = await one<any>(
       `SELECT watermark, resume_cursor, resume_since
          FROM sd_sync_state WHERE shop_id = $1 AND resource = 'orders'`,
@@ -1015,7 +1050,7 @@ export class SyncService {
 
     const filter = `updated_at:>=${since.toISOString()}`;
 
-    const source = this.shopify.source;
+    const source = this.client(channel);
     const result = await paginateOrders({
       maxPages: RECONCILE_MAX_PAGES,
       startCursor,
@@ -1122,7 +1157,7 @@ export class SyncService {
        then to the instant it began. An unfinished run leaves it untouched and
        records its cursor instead, which is how a backlog drains without the
        window ever covering work that was not fetched. */
-    await this.markSync('orders', written, failure?.message, watermark, resume);
+    await this.markSync('orders', written, failure?.message, watermark, resume, channel);
 
     /* The scheduler counts a throw as a failed job and backs off; an unfinished
        run is neither, and it has just made progress worth coming back for. */
@@ -1135,22 +1170,25 @@ export class SyncService {
    * Shopify silently deletes an Admin-API-created subscription, and the
    * dashboard then keeps rendering yesterday's numbers with nobody noticing.
    */
-  async verifyWebhooks(): Promise<{ subscribed: string[]; missing: string[] }> {
+  async verifyWebhooks(
+    channel: Channel = 'LOCAL',
+  ): Promise<{ subscribed: string[]; missing: string[] }> {
+    const source = this.client(channel);
     let subscribed: string[] = [];
-    if (this.shopify.source.kind === 'live') {
-      const data = await this.shopify.source.graphql<any>(
+    if (source.kind === 'live') {
+      const data = await source.graphql<any>(
         `{ webhookSubscriptions(first: 50) { nodes { topic endpoint { __typename } } } }`);
       subscribed = (data?.webhookSubscriptions?.nodes ?? []).map((n: any) => n.topic);
     }
     const expected = WEBHOOK_TOPICS.map((t) => t.toUpperCase().replace('/', '_'));
     const missing = expected.filter((t) => !subscribed.includes(t));
 
-    if (missing.length && this.shopify.source.kind === 'live') {
+    if (missing.length && source.kind === 'live') {
       /* Actually re-register, then say what happened. This used to send the
          notification without calling anything, so an operator reading
          "Re-registered" had been told a subscription was restored when nothing
          had been. */
-      const result = await this.registerWebhooks().catch((e) => {
+      const result = await this.registerWebhooks(channel).catch((e) => {
         this.log.error(`re-registration failed: ${e.message}`);
         return { created: [] as string[], existing: [] as string[], skipped: e.message };
       });
@@ -1161,7 +1199,8 @@ export class SyncService {
         PERMISSIONS.SYNC_MANAGE, 'sales-dashboard',
         'Shopify webhook subscriptions missing', body, 'WARNING');
     }
-    await this.markSync('webhooks', subscribed.length);
+    await this.markSync('webhooks', subscribed.length,
+                        undefined, undefined, undefined, channel);
     await redis().set('sales:webhooks:lastCheck', new Date().toISOString());
     return { subscribed, missing };
   }
@@ -1295,8 +1334,12 @@ export class SyncService {
   private async markSync(
     resource: string, records: number, error?: string, watermark?: Date | null,
     resume?: { cursor: string | null; since: Date | null },
+    channel: Channel = 'LOCAL',
   ) {
-    const shop = await this.shops.get();
+    /* sd_sync_state is keyed (shop_id, resource) and always was, so a second
+       store gets its own watermarks, its own status and its own error without
+       a schema change -- provided the shop resolved here is the right one. */
+    const shop = await this.shops.get(channel);
     const mark = watermark === undefined ? null : watermark;
     const explicit = watermark !== undefined;
     await query(
@@ -1516,6 +1559,157 @@ export class SyncService {
       token: await this.shopify.tokens.status(),
     };
   }
+
+  /* ---------------------------------------------------------------- */
+  /*  Bringing a second store online.                                  */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * What each store's configuration looks like, with nothing secret in it.
+   *
+   * Written to be safe to log, paste into a ticket and read aloud: a client
+   * id is truncated, and a secret appears only as present or absent. The
+   * question it answers is the one that costs an afternoon otherwise --
+   * whether the process believes a store is configured, which is not the
+   * same as whether the .env appears to say so.
+   */
+  async storeStatus() {
+    const out = [];
+    for (const store of Object.values(stores)) {
+      const shop = await this.shops.byChannel(store.channel).catch(
+        (e: any) => ({ error: e?.message } as any));
+      out.push({
+        channel: store.channel,
+        enabled: store.enabled,
+        shopDomain: store.shopDomain || null,
+        apiVersion: store.apiVersion,
+        /* Enough to tell two ids apart, not enough to be one. */
+        clientId: store.clientId
+          ? `${store.clientId.slice(0, 6)}…(${store.clientId.length})` : null,
+        clientSecret: store.clientSecret ? 'present' : 'missing',
+        tokenStrategy: store.tokenStrategy,
+        webhookBaseUrl: store.webhookBaseUrl || null,
+        registered: !!(shop && (shop as any).id),
+        shopId: (shop as any)?.id ?? null,
+        shopError: (shop as any)?.error ?? null,
+      });
+    }
+    return { stores: out };
+  }
+
+  /**
+   * Prove a store's credentials and give it a row in `sd_shops`.
+   *
+   * Deliberately NOT part of the boot path and deliberately not implicit in
+   * `ShopContext.get`. Creating a shop row is the moment a second store
+   * starts being written to, and it should be a thing somebody did, at a
+   * time that appears in the audit log, rather than a side effect of the
+   * first request that happened to name it.
+   *
+   * The order of the checks is the point:
+   *
+   *   1. The store must be enabled. A disabled store has no client.
+   *   2. `ping` must succeed. That proves the credentials, the domain and
+   *      the scopes in one round trip, and returns no token.
+   *   3. **Shopify's own `myshopifyDomain` must match the configured one.**
+   *      This is the check worth having. Credentials pasted into the wrong
+   *      block -- Local's id and secret under `SHOPIFY_GLOBAL_*` -- produce
+   *      a perfectly healthy connection to the WRONG store, and everything
+   *      it then syncs would be written under the Global shop id. Config
+   *      alone cannot catch that; only asking Shopify who it thinks we are
+   *      can.
+   *
+   * Idempotent: run twice and the second run refreshes the same row.
+   */
+  async connectStore(channel: Channel) {
+    const store = stores[channel];
+    if (!store) throw new Error(`There is no ${channel} store.`);
+    if (!store.enabled) {
+      throw new Error(
+        `The ${channel} store is not enabled, so its credentials cannot be `
+        + `checked and no shop row will be created. Set `
+        + `SHOPIFY_${channel}_ENABLED=true and its credentials first.`);
+    }
+
+    /* Credentials, domain and scopes, in one call that returns no secret. */
+    const ping = await this.client(channel).ping();
+
+    const claimed = String(ping.shop ?? '').trim().toLowerCase();
+    const configured = store.shopDomain.trim().toLowerCase();
+    if (claimed && claimed !== configured) {
+      throw new Error(
+        `The credentials configured for ${channel} belong to ${ping.shop}, `
+        + `not to ${store.shopDomain}. Nothing was created. This is almost `
+        + `always one store's client id and secret pasted under the other's `
+        + `variables -- which would otherwise connect happily and file that `
+        + `store's orders under this one.`);
+    }
+
+    /* Shopify's own record of the shop, rather than anything typed here.
+       Currency and timezone are not decoration: timezone decides how every
+       day is bucketed and currency labels every money figure. */
+    const settings = await this.syncShopSettings(channel).catch(() => null);
+
+    const row = await one<any>(
+      `INSERT INTO sd_shops (myshopify_domain, name, api_version,
+                             cost_restore_rate, channel, is_active,
+                             currency_code, iana_timezone)
+       VALUES ($1,$2,$3,$4,$5,true,
+               COALESCE($6, 'EGP'), COALESCE($7, 'Africa/Cairo'))
+       ON CONFLICT (myshopify_domain) DO UPDATE
+          SET name = EXCLUDED.name,
+              api_version = EXCLUDED.api_version,
+              channel = EXCLUDED.channel,
+              is_active = true,
+              currency_code = COALESCE(EXCLUDED.currency_code, sd_shops.currency_code),
+              iana_timezone = COALESCE(EXCLUDED.iana_timezone, sd_shops.iana_timezone)
+       RETURNING *`,
+      [store.shopDomain, settings?.name ?? store.shopDomain, store.apiVersion,
+       store.costRestoreRate, channel,
+       settings?.currency ?? null, settings?.timezone ?? null]);
+
+    this.log.log(
+      `${channel} connected: ${store.shopDomain} (${ping.plan}), `
+      + `shop_id=${row.id}, scopes=${ping.scopes.join(',')}`);
+
+    return {
+      channel,
+      shopId: row.id,
+      shopDomain: row.myshopify_domain,
+      name: row.name,
+      plan: ping.plan,
+      currency: row.currency_code,
+      timezone: row.iana_timezone,
+      /* Said out loud: read_all_orders is the one whose absence silently
+         truncates a backfill to sixty days. */
+      scopes: ping.scopes,
+      hasReadAllOrders: ping.scopes.includes('read_all_orders'),
+      /* Nothing has been subscribed or imported. Both are separate, explicit
+         steps, because both are expensive and both should be somebody's
+         decision rather than a consequence of this one. */
+      next: 'Register webhooks, then backfill, each for this channel.',
+    };
+  }
+}
+
+/**
+ * The `store` parameter, or Local.
+ *
+ * Absent means Local, which is what every one of these endpoints meant
+ * before there were two stores -- so existing callers and existing scripts
+ * keep doing exactly what they did. An unrecognised value is refused rather
+ * than rounded down to Local, because a typo that silently acts on the wrong
+ * store is the failure this whole phase is about.
+ */
+function asChannel(value: unknown): Channel {
+  const wanted = String(value ?? '').trim().toUpperCase();
+  if (!wanted) return 'LOCAL';
+  if (wanted !== 'LOCAL' && wanted !== 'GLOBAL') {
+    throw new BadRequestException(
+      `"${value}" is not a store. Use LOCAL or GLOBAL, or leave it out `
+      + 'for Local.');
+  }
+  return wanted as Channel;
 }
 
 @Controller('sales/admin/sync')
@@ -1543,22 +1737,59 @@ export class SyncController {
    */
   @Post('backfill')
   @Permissions(PERMISSIONS.SYNC_MANAGE)
-  async backfill(@Body() body: { since?: string } = {}) {
+  async backfill(@Body() body: { since?: string; store?: string } = {}) {
     /* Shopify's own words, passed through. The global filter turns anything
        uncaught into "Something went wrong", which for an operator-triggered
        action is the least useful thing it could say -- the reason a bulk export
        was refused is nearly always specific and actionable. */
     /* `ownClaim`: the backfill takes `orders_backfill` for itself. See
        startDetached -- claiming it here as well makes the job refuse itself. */
+    const channel = asChannel(body?.store);
     return this.sync.startLongJob('orders_backfill', 'Order backfill',
-      () => this.sync.backfill(body?.since), { ownClaim: true });
+      () => this.sync.backfill(body?.since, channel), { ownClaim: true });
   }
 
   /** Register the webhook subscriptions with Shopify. Needs a public HTTPS
    *  address in SHOPIFY_WEBHOOK_BASE_URL; refuses politely without one. */
   @Post('webhooks/register')
   @Permissions(PERMISSIONS.SYNC_MANAGE)
-  register() { return this.sync.registerWebhooks(); }
+  register(@Query('store') store?: string) {
+    return this.sync.registerWebhooks(asChannel(store));
+  }
+
+  /**
+   * Every store's configuration as the process sees it, with no secrets.
+   *
+   * The first thing to call when a second store will not come up, and safe
+   * to paste anywhere: the client id is truncated and the secret appears
+   * only as present or absent.
+   */
+  @Get('stores')
+  @Permissions(PERMISSIONS.SYNC_MANAGE)
+  storeStatus() { return this.sync.storeStatus(); }
+
+  /**
+   * Prove a store's credentials and register it in `sd_shops`.
+   *
+   * Explicit, audited, and separate from both webhook registration and the
+   * backfill -- each of those is expensive and each should be a decision.
+   */
+  @Post('stores/:store/connect')
+  @Permissions(PERMISSIONS.SYNC_MANAGE)
+  async connectStore(@CurrentUser() p: Principal, @Param('store') store: string) {
+    const channel = asChannel(store);
+    const result = await this.sync.connectStore(channel);
+    await this.audit.write({
+      actorId: p.id, moduleKey: 'sales', action: 'sales.store.connect',
+      entityType: 'sd_shop', entityId: result.shopId,
+      /* The scopes and the domain, never a credential. */
+      payload: {
+        channel, shopDomain: result.shopDomain, plan: result.plan,
+        scopes: result.scopes,
+      },
+    });
+    return result;
+  }
 
   /**
    * What the server actually believes, as opposed to what the .env appears to

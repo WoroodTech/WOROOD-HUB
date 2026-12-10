@@ -47,8 +47,12 @@ interface Line {
   problem?: string;
 }
 interface UnresolvedSet { set: string; sku: string; missing: string[] }
+type Store = 'LOCAL' | 'GLOBAL';
+
 interface PatchOrder {
   reference: string;
+  /** The store this order was found in. Sent back when the patch is posted. */
+  store?: Store;
   scope: 'local' | 'global';
   lines: Line[];
   unresolvedSets?: UnresolvedSet[];
@@ -58,6 +62,16 @@ export function WarehouseNewOrders() {
   const qc = useQueryClient();
   const [orders, setOrders] = useState<PatchOrder[]>([]);
   const [reference, setReference] = useState('');
+  /*
+   * Which store, chosen before anything is searched for.
+   *
+   * Deliberately starts empty rather than on Local. The same order number
+   * exists in both stores, so a default is a guess that looks like an
+   * answer: the search would succeed, return a real order with real lines,
+   * and nothing on the screen would say it was the wrong one. An empty
+   * selection that refuses to search is the honest state.
+   */
+  const [store, setStore] = useState<Store | ''>('');
   const [confirming, setConfirming] = useState(false);
   const [done, setDone] = useState<string | null>(null);
 
@@ -76,7 +90,8 @@ export function WarehouseNewOrders() {
 
   const lookup = useMutation({
     mutationFn: (ref: string) =>
-      api<PatchOrder>(`/warehouse/orders/lookup?reference=${encodeURIComponent(ref)}`),
+      api<PatchOrder>(`/warehouse/orders/lookup?reference=${encodeURIComponent(ref)}`
+        + `&store=${encodeURIComponent(store)}`),
     onSuccess: (order) => {
       setOrders((o) => [...o, order]);
       setReference('');
@@ -110,10 +125,13 @@ export function WarehouseNewOrders() {
     try {
       await api('/warehouse/orders/match', { method: 'POST', body: { sku, item } });
       const fresh = await Promise.all(orders.map(async (o) => {
+        /* Re-read in the store it was found in. Dropping the store here
+           would re-resolve the reference in whichever store is selected
+           now, which need not be the one this order came from. */
         const next = await api<PatchOrder>(
-          `/warehouse/orders/lookup?reference=${encodeURIComponent(o.reference)}`);
-        /* The market is the keeper's choice, not the server's guess. */
-        return { ...next, scope: o.scope };
+          `/warehouse/orders/lookup?reference=${encodeURIComponent(o.reference)}`
+          + `&store=${encodeURIComponent(o.store ?? 'LOCAL')}`);
+        return next;
       }));
       setOrders(fresh);
     } catch (e: any) {
@@ -125,9 +143,12 @@ export function WarehouseNewOrders() {
     }
   };
 
+  /* Per store: the same number in both stores is two different orders and
+     both may legitimately sit on one patch. */
   const alreadyAdded = (ref: string) =>
-    orders.some((o) => o.reference.replace(/^#/, '').toLowerCase()
-      === ref.trim().replace(/^#/, '').toLowerCase());
+    orders.some((o) => (o.store ?? 'LOCAL') === store
+      && o.reference.replace(/^#/, '').toLowerCase()
+        === ref.trim().replace(/^#/, '').toLowerCase());
 
   const pieces = orders.reduce(
     (n, o) => n + o.lines.reduce((m, l) => m + l.quantity, 0), 0);
@@ -208,13 +229,31 @@ export function WarehouseNewOrders() {
       <Card title="Add an order">
         <div className="formrow">
           <label className="field">
+            <span className="field__label">Store</span>
+            {/*
+              * Asked first and asked every time.
+              *
+              * The same order number exists in both stores, so this is not a
+              * preference -- it is half of the order's identity. It also
+              * decides which shelf the stock comes off: Global sells from
+              * WH-02 / Global and nowhere else.
+              */}
+            <select className="input" value={store} autoFocus
+                    aria-label="Which store this order is from"
+                    onChange={(e) => setStore(e.target.value as Store | '')}>
+              <option value="">Choose a store…</option>
+              <option value="LOCAL">Local</option>
+              <option value="GLOBAL">Global</option>
+            </select>
+          </label>
+          <label className="field">
             <span className="field__label">Order number</span>
             <input className="input mono" value={reference} maxLength={60}
                    placeholder="#1234"
-                   autoFocus
+                   disabled={!store}
                    onChange={(e) => setReference(e.target.value)}
                    onKeyDown={(e) => {
-                     if (e.key === 'Enter' && reference.trim()
+                     if (e.key === 'Enter' && store && reference.trim()
                          && !alreadyAdded(reference)) {
                        lookup.mutate(reference.trim());
                      }
@@ -222,7 +261,7 @@ export function WarehouseNewOrders() {
           </label>
           <div className="modal__foot" style={{ alignSelf: 'end' }}>
             <button type="button" className="notebtn"
-                    disabled={!reference.trim() || lookup.isPending
+                    disabled={!store || !reference.trim() || lookup.isPending
                       || alreadyAdded(reference)}
                     onClick={() => lookup.mutate(reference.trim())}>
               {/* One act: the order is fetched and put on the patch, and
@@ -234,8 +273,18 @@ export function WarehouseNewOrders() {
           </div>
         </div>
 
+        {!store ? (
+          <p className="notice">
+            Choose a store before searching. The same order number exists in
+            both, so the number alone does not say which order is meant.
+          </p>
+        ) : null}
+
         {alreadyAdded(reference) && reference.trim() ? (
-          <p className="notice notice--warn">That order is already on this patch.</p>
+          <p className="notice notice--warn">
+            That order is already on this patch for the{' '}
+            {store === 'GLOBAL' ? 'Global' : 'Local'} store.
+          </p>
         ) : null}
 
         {lookup.isError ? (
@@ -290,15 +339,23 @@ export function WarehouseNewOrders() {
                     * currency is right almost always; this is for the time
                     * it is not.
                     */}
-                  <select className="input input--sm" value={o.scope}
-                          aria-label={`Market for ${o.reference}`}
-                          onChange={(e) => setOrders((os) => os.map((x, j) => (
-                            j === i
-                              ? { ...x, scope: e.target.value as 'local' | 'global' }
-                              : x)))}>
-                    <option value="local">Local</option>
-                    <option value="global">Global</option>
-                  </select>
+                  {/*
+                    * Shown, not chosen.
+                    *
+                    * This was a dropdown because the market was guessed from
+                    * the order's currency and the guess needed overriding.
+                    * It is not a guess any more -- it is the store the order
+                    * was looked up in, which is the thing being asked about.
+                    * Leaving the control here would let the screen disagree
+                    * with the store the server resolved against, and the
+                    * server would ignore it: the market and the shelf are
+                    * both re-derived from the store when the patch posts.
+                    */}
+                  <span className={`pill ${(o.store ?? 'LOCAL') === 'GLOBAL'
+                    ? 'pill--info' : ''}`}
+                        aria-label={`Store for ${o.reference}`}>
+                    {(o.store ?? 'LOCAL') === 'GLOBAL' ? 'Global' : 'Local'}
+                  </span>
                   <button type="button" className="btn btn--ghost"
                           onClick={() => setOrders((os) => os.filter((_, j) => j !== i))}>
                     Remove

@@ -41,6 +41,10 @@ interface ClaimedEvent {
   payload: any;
   triggered_at: Date | null;
   attempts: number;
+  /** Which store the delivery was verified against and recorded under. The
+   *  worker carries it rather than re-deriving it, so the store that applies
+   *  the payload is by construction the store whose secret signed it. */
+  shop_id: string;
 }
 
 @Injectable()
@@ -141,7 +145,8 @@ export class WebhookWorker implements OnApplicationShutdown {
     renew.unref?.();
 
     try {
-      const applied = await this.processor.applyEvent(ev.topic, ev.payload, ev.triggered_at);
+      const applied = await this.processor.applyEvent(
+        ev.topic, ev.payload, ev.triggered_at, ev.shop_id);
       const state = applied ? 'PROCESSED' : 'STALE';
 
       const owned = await this.complete(ev.id, state, null, null);
@@ -203,7 +208,7 @@ export class WebhookWorker implements OnApplicationShutdown {
            ORDER BY next_attempt_at, received_at
            FOR UPDATE SKIP LOCKED
            LIMIT 1)
-        RETURNING id, topic, payload, triggered_at, attempts`,
+        RETURNING id, topic, payload, triggered_at, attempts, shop_id`,
       [this.me, String(LEASE_SECONDS)]);
     return rows[0] ?? null;
   }

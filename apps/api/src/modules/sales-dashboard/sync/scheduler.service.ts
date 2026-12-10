@@ -29,7 +29,7 @@
  * this exists to prevent.
  */
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
-import { config } from '../../../common/config';
+import { config, stores, type Channel } from '../../../common/config';
 import { query } from '../../../common/db';
 import { INSTANCE_ID, dayOf, runDailyOnce, withJobLock } from '../../../common/job-lock';
 import { isWorkerProcess } from '../../../common/process-role';
@@ -88,7 +88,7 @@ export class SalesScheduler implements OnModuleInit, OnModuleDestroy {
        every headline figure untouched until the top of the hour. The two lanes
        have to be joined on both paths, not only the fast one. */
     this.every(15 * 60_000, 'reconciliation', async () => {
-      const written = await this.sync.reconcile();
+      const written = await this.perStore('reconcile', (c) => this.sync.reconcile(c));
       /* Ask for a capture, but let the debounce and the in-flight lock in
          SnapshotService decide whether one actually runs. On a cold start this
          and the hourly job fire seconds apart; both used to proceed, which was
@@ -197,7 +197,7 @@ export class SalesScheduler implements OnModuleInit, OnModuleDestroy {
            subscription at the same moment is how a topic ends up registered
            twice and every order arrives twice. */
         await runDailyOnce('sales:watchdog', today, async () => {
-          await this.sync.verifyWebhooks();
+          await this.perStore('verifyWebhooks', (c) => this.sync.verifyWebhooks(c).then(() => 0));
           await this.sync.runRetention();
         }, { ttlMs: 30 * 60_000, renew: true })
           .then(({ outcome }) => { if (outcome === 'ran') this.lastWatchdog = today; })
@@ -253,6 +253,63 @@ export class SalesScheduler implements OnModuleInit, OnModuleDestroy {
    * holds almost no hour buckets. Restarting the service ten times performs the
    * work once.
    */
+  /**
+   * Every store a scheduled job should actually run against.
+   *
+   * LOCAL is always included, exactly as when it was the only store, so a
+   * fresh deployment behaves as it always has -- `bootstrap` creates its row
+   * if it is missing. Any other store joins the list only when it is both
+   * enabled in configuration AND present in sd_shops: a store that is
+   * configured but not yet registered has nothing to sync into, and running
+   * against it would either throw every fifteen minutes or, worse, resolve to
+   * somebody else's row.
+   */
+  private async channels(): Promise<Channel[]> {
+    const out: Channel[] = ['LOCAL'];
+    for (const store of Object.values(stores)) {
+      if (store.channel === 'LOCAL' || !store.enabled) continue;
+      const shop = await this.shops.byChannel(store.channel).catch(() => null);
+      if (shop) out.push(store.channel);
+      else {
+        this.log.warn(
+          `${store.channel} is enabled but has no active row in sd_shops, so `
+          + `it was skipped. Register the shop before expecting it to sync.`);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Run one job against every active store, so that neither store can take the
+   * other down.
+   *
+   * Each store is attempted whatever the others did: a Global outage, a
+   * throttle or an expired token must not stop Local reconciling, and the
+   * reverse. They already share no rate-limit budget and no health tracker --
+   * the registry gives each its own -- and this is the scheduling half of the
+   * same property.
+   *
+   * Failures are collected and rethrown together once every store has had its
+   * turn, so nothing is swallowed. With Local alone active that is exactly
+   * today's behaviour: one store, one error, thrown to the same handler.
+   */
+  private async perStore(
+    job: string, run: (channel: Channel) => Promise<number>,
+  ): Promise<number> {
+    let total = 0;
+    const failures: string[] = [];
+    for (const channel of await this.channels()) {
+      try {
+        total += await run(channel);
+      } catch (e: any) {
+        failures.push(`${channel}: ${e?.message ?? e}`);
+        this.log.error(`${job} failed for ${channel} — ${e?.message ?? e}`);
+      }
+    }
+    if (failures.length) throw new Error(`${job} — ${failures.join('; ')}`);
+    return total;
+  }
+
   private async bootstrap(): Promise<void> {
     try {
       const shop = await this.shops.get();

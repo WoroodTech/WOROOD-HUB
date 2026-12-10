@@ -29,6 +29,19 @@ import { join } from 'node:path';
 import { WarehousePgLedgerWriter } from '../src/modules/warehouse/write/ledger-writer';
 import { SELLABLE } from '../src/modules/warehouse/domain';
 
+/**
+ * The source with its comments taken out.
+ *
+ * For assertions of the form "this construct is GONE". Searching the raw
+ * file for a removed expression finds it in the comment that explains the
+ * removal, so the test fails precisely because the change was documented.
+ * That happened three times writing these phases; this is the fix rather
+ * than a fourth special-cased regex.
+ */
+const code = (src: string) => src
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/(^|[^:])\/\/[^\n]*/g, '$1');
+
 let pass = 0, fail = 0;
 const failures: string[] = [];
 function check(name: string, cond: boolean, detail = '') {
@@ -194,85 +207,138 @@ async function main() {
       slices(out2), [{ locationId: GLOBAL_SHELF, qty: 5 }]);
   }
 
-  /* ------------------------- C. what Global does today, and must not -- */
-  section('Global allocation is a preference today, not a fence');
+  /* --------------------------- C. Global is strict, and cannot spill -- */
+  section('Global comes off WH-02 / Global and nowhere else');
   {
+    /*
+     * The reversal Phase 4 owed, now built -- and built out of the branch
+     * the planner already had rather than a second allocator.
+     *
+     * A NEW ORDER for the Global store names its shelf on the posting.
+     * `post` resolves a named location to a shelf id, and `planWithdrawals`
+     * weighs a posting that named one against that shelf alone. So the
+     * other shelves are not consulted at all: Global cannot spill onto
+     * Local because Local is never looked at, not because a rule forbids it.
+     */
     const c = client([
-      { locationId: GLOBAL_SHELF, name: 'Global', qty: 2 },
+      { locationId: GLOBAL_SHELF, name: 'Global', qty: 10 },
       { locationId: LOCAL_SHELF, name: 'Local', qty: 10 },
     ]);
     const out = await plan(c, [{ item: 'Dress', quantity: 5 }],
-      { warehouseId: WH, locationId: null }, '', 'Global');
+      { warehouseId: WH, locationId: GLOBAL_SHELF }, 'Global', 'Global');
+    eq('a Global order is drawn entirely from the Global shelf',
+      slices(out), [{ locationId: GLOBAL_SHELF, qty: 5 }]);
+    eq('and no other shelf is even consulted',
+      c.consulted(), [`one:${GLOBAL_SHELF}`]);
 
-    /*
-     * GATE -- Phase 4 reverses this deliberately.
-     *
-     * Today a global order short on its own shelf takes the remainder off
-     * Local, because the planner was given a preference and no fence. The
-     * business has since decided that a Global NEW ORDER must come off
-     * WH-02 / Global and nowhere else, and must fail safely when it cannot.
-     * That is a reversal, it is intended, and it is not built.
-     *
-     * When it is built this assertion FAILS, and that is the point: the
-     * strict result is [{ GLOBAL_SHELF, 2 }] followed by a refusal, not a
-     * spill. Replace this with the refusal when Phase 4 lands.
-     */
-    eq('TODAY a short Global order spills onto Local -- Phase 4 must stop this',
-      slices(out),
-      [{ locationId: GLOBAL_SHELF, qty: 2 }, { locationId: LOCAL_SHELF, qty: 3 }]);
+    /* The case that used to spill: short on Global, plenty on Local. */
+    const short = client([
+      { locationId: GLOBAL_SHELF, name: 'Global', qty: 2 },
+      { locationId: LOCAL_SHELF, name: 'Local', qty: 10 },
+    ]);
+    const msg = await threw(() =>
+      plan(short, [{ item: 'Dress', quantity: 5 }],
+        { warehouseId: WH, locationId: GLOBAL_SHELF }, 'Global', 'Global'));
+    check('short Global stock is REFUSED rather than topped up from Local',
+      msg !== null, 'it spilled -- this is the whole point of the phase');
+    check('and the refusal says what is actually on the Global shelf',
+      (msg ?? '').includes('2'), msg ?? 'no message');
+    eq('nothing was planned, so there is no partial deduction to unwind',
+      slices(await plan(client([
+        { locationId: GLOBAL_SHELF, name: 'Global', qty: 2 },
+      ]), [{ item: 'Dress', quantity: 2 }],
+        { warehouseId: WH, locationId: GLOBAL_SHELF }, 'Global', 'Global')),
+      [{ locationId: GLOBAL_SHELF, qty: 2 }]);
 
-    check('the planner is reached with no shelf named, which is what allows it',
-      /preferredShelf/.test(writerSrc)
-      && /const preferredShelf = dto\.globalOrder \? 'Global'/.test(writerSrc));
-    check('and the source still calls it a preference rather than a fence',
-      /It is a\s+\*? ?preference, not a fence/.test(writerSrc)
-      || /preference, not a fence/.test(writerSrc),
-      'the comment changed -- check whether the behaviour did too');
+    /* An empty Global shelf with stock beside it is still a refusal. */
+    const none = client([
+      { locationId: LOCAL_SHELF, name: 'Local', qty: 500 },
+    ]);
+    const msg2 = await threw(() =>
+      plan(none, [{ item: 'Dress', quantity: 1 }],
+        { warehouseId: WH, locationId: GLOBAL_SHELF }, 'Global', 'Global'));
+    check('an empty Global shelf is refused even with 500 on Local',
+      msg2 !== null, 'it drew from Local');
+
+    check('and the posting is what names the shelf, in orders.service',
+      /\? \{ globalOrder: ref, location: GLOBAL_SHELF \}/.test(orders)
+      && /export const GLOBAL_SHELF = 'Global';/.test(orders),
+      'without the named location the planner takes the spill branch');
+    check('while a Local order still names none, keeping its spill',
+      /: \{ nationalOrder: ref \}/.test(orders));
   }
 
   /* --------------------- D. which store a typed reference belongs to -- */
-  section('The reference lookup does not yet know which store it means');
+  section('The reference lookup is scoped to the selected store');
   {
     const lookup = orders.slice(orders.indexOf('async lookup('),
-      orders.indexOf('async lookup(') + 1400);
+      orders.indexOf('async lookup(') + 2600);
 
-    /*
-     * GATE -- Phase 4 owes this one.
-     *
-     * `lookup()` matches on the order name alone and takes the most recently
-     * created match. With one store that is exact. With two it is a coin
-     * toss weighted by date: the same number exists in both, and whichever
-     * store sold more recently wins, silently, on the screen that decides
-     * which shelf the stock comes off.
-     *
-     * Migration 0092 has already built the index this will need --
-     * (shop_id, lower(ltrim(name,'#'))) -- so what is missing is the filter,
-     * not the means.
-     */
-    check('TODAY it matches on name alone, with no shop_id -- Phase 4 must scope it',
-      !/shop_id/.test(lookup), 'it is scoped now; turn this into the real assertion');
-    check('and breaks the tie by date, which is not a store identity',
-      /ORDER BY o\.shopify_created_at DESC/.test(lookup));
-    check('the index the scoped lookup will use already exists (0092)',
+    check('lookup takes the store as a parameter',
+      /async lookup\(\s*\n?\s*reference: string, channel: Channel,/.test(orders),
+      'the store must be given, never inferred');
+    check('and resolves it through the shared ShopContext',
+      /const shop = await this\.shops\.get\(channel\)/.test(lookup));
+    check('the query filters on shop_id',
+      /WHERE o\.shop_id = \$1/.test(lookup),
+      'without it the same number in both stores is a coin toss');
+    check('and is shaped to use the 0092 index',
+      /lower\(ltrim\(o\.name, '#'\)\) = lower\(\$2\)/.test(lookup)
+      && /deleted_at IS NULL/.test(lookup));
+    check('the index it uses exists (0092)',
       /sd_orders_shop_name_idx/.test(
         readFileSync(join(__dirname, '..', 'src', 'db', 'migrations',
           '0092_orders_shop_name_idx.sql'), 'utf8')));
 
-    /*
-     * GATE -- and this one is a stated requirement, not an omission.
-     *
-     * "Do not derive store identity or inventory allocation from currency."
-     * `scope` is currency-derived, and `scope` is what picks the shelf: a
-     * Local-store order priced in USD would be allocated against Global
-     * stock, and a Global order priced in EGP against Local.
-     */
-    check('TODAY the market is derived from currency -- Phase 4 must use the shop',
-      /order\.currency_code === 'EGP'\s*\n?\s*\? 'local' : 'global'/.test(orders)
-      || /currency_code === 'EGP'/.test(orders),
-      'currency no longer decides it; turn this into the real assertion');
-    check('and that decision is what reaches the ledger as the order column',
-      /o\.scope === 'global'/.test(orders)
-      && /globalOrder: ref/.test(orders) && /nationalOrder: ref/.test(orders));
+    /* Ambiguity inside ONE store is an integrity fault, not a choice. */
+    check('two matches inside one store are refused, not silently picked',
+      /LIMIT 2/.test(lookup) && /orders\.length > 1/.test(lookup),
+      'taking the newest of two hides a data fault behind a real-looking order');
+    check('and the refusal says nothing was booked',
+      /matches more than one order in the/.test(lookup)
+      && /Nothing was added to the patch/.test(lookup));
+    check('the not-found message names the store that was searched',
+      /in the \$\{label\(channel\)\} store/.test(lookup));
+  }
+
+  /* ------------------------- E. the market comes from the store -------- */
+  section('Market and shelf derive from the store, never from currency');
+  {
+    check('the currency-derived scope is gone',
+      !/currency_code === 'EGP'/.test(code(orders)),
+      'a Local order priced in USD came off the Global shelf');
+    check('scope is derived from the selected store',
+      /const scope: 'local' \| 'global' = channel === 'GLOBAL' \? 'global' : 'local';/
+        .test(orders));
+    check('and re-derived on the server when the patch posts',
+      /const channel: Channel = o\.store \?\? 'LOCAL';/.test(orders)
+      && /const scope: 'local' \| 'global' = channel === 'GLOBAL'/.test(orders),
+      'the browser must not get to assert which shelf stock comes off');
+    check('the body\'s own scope field is no longer what reaches the ledger',
+      !/\.\.\.\(o\.scope === 'global'/.test(orders));
+    check('the endpoint refuses to search without a store',
+      /Choose a store — Local or Global — before searching/.test(
+        readFileSync(join(__dirname, '..', 'src', 'modules', 'warehouse',
+          'index.ts'), 'utf8')),
+      'defaulting to Local would silently search the wrong store');
+  }
+
+  /* --------------------------- F. retries and duplicates --------------- */
+  section('Retries cannot create a duplicate deduction');
+  {
+    check('Global gets its own idempotency prefix',
+      /neworder:global:\$\{ref\}/.test(orders),
+      'neworder:1001 is the same string for Local #1001 and Global #1001');
+    check('and Local keeps exactly the key it already has',
+      /: `neworder:\$\{ref\}`/.test(orders),
+      're-prefixing Local would make every posted order postable again');
+    check('the patch dedupe is keyed by store as well as reference',
+      /\$\{o\.store \?\? 'LOCAL'\}:\$\{o\.reference/.test(orders),
+      'the same number in two stores is two orders, both allowed on one patch');
+    check('the duplicate guard matches the column the order was posted in',
+      /const column = dto\.globalOrder \? 'global_order' : 'national_order';/
+        .test(writerSrc),
+      'matching both columns refuses Global #1001 as a duplicate of Local #1001');
   }
 
   console.log(`\n${pass + fail} assertions: ${pass} passed, ${fail} failed`);

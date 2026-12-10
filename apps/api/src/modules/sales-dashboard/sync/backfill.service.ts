@@ -31,8 +31,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { linesOf, streamBulkJsonl, type StreamOptions, type StreamResult } from './bulk-stream';
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
-import { config } from '../../../common/config';
-import { ShopifyService } from '../shopify/shopify.service';
+import { config, type Channel } from '../../../common/config';
+import { ShopifyService, ShopifyRegistry } from '../shopify/shopify.service';
 
 /** Fields per order. Kept identical in shape to what `upsertOrders` reads, so
  *  an order written by the backfill and one written by a webhook are the same
@@ -127,7 +127,16 @@ export class BackfillService {
    *  the Dev Dashboard would take effect. */
   private includeCustomerFields = true;
 
-  constructor(private shopify: ShopifyService) {}
+  constructor(
+    private shopify: ShopifyService,
+    private registry: ShopifyRegistry,
+  ) {}
+
+  /** This store's client. LOCAL is the very object `this.shopify.source` is,
+   *  so Local's bulk path, its token and its cost budget are untouched. */
+  private client(channel: Channel = 'LOCAL') {
+    return this.registry.for(channel);
+  }
 
   private buildQuery(filter: string, withCustomer: boolean): string {
     return `
@@ -154,9 +163,11 @@ export class BackfillService {
    */
   private lastSince?: string;
 
-  async start(since?: string): Promise<{ operationId: string; note?: string }> {
+  async start(
+    since?: string, channel: Channel = 'LOCAL',
+  ): Promise<{ operationId: string; note?: string }> {
     this.lastSince = since;
-    if (this.shopify.source.kind !== 'live') {
+    if (this.client(channel).kind !== 'live') {
       throw new Error('Backfill requires the live Shopify source; set SHOPIFY_TOKEN_STRATEGY');
     }
 
@@ -173,7 +184,7 @@ export class BackfillService {
      * of the history, not every last column of it. */
     const query = this.buildQuery(filter, this.includeCustomerFields);
 
-    const data = await this.shopify.source.graphql<any>(
+    const data = await this.client(channel).graphql<any>(
       `mutation($q: String!) {
          bulkOperationRunQuery(query: $q) {
            bulkOperation { id status }
@@ -205,7 +216,7 @@ export class BackfillService {
      * orders going back years. A caution that fires when it does not apply
      * teaches people to skip reading it.
      */
-    const scopes = await this.grantedScopes();
+    const scopes = await this.grantedScopes(channel);
     const truncated = scopes !== null && !scopes.includes('read_all_orders');
 
     return {
@@ -217,9 +228,9 @@ export class BackfillService {
 
   /** What the app is actually granted, or null if it cannot be determined --
    *  in which case no claim is made either way. */
-  private async grantedScopes(): Promise<string[] | null> {
+  private async grantedScopes(channel: Channel = 'LOCAL'): Promise<string[] | null> {
     try {
-      const data = await this.shopify.source.graphql<any>(
+      const data = await this.client(channel).graphql<any>(
         `{ currentAppInstallation { accessScopes { handle } } }`);
       const scopes = data?.currentAppInstallation?.accessScopes;
       return Array.isArray(scopes) ? scopes.map((s: any) => s.handle) : null;

@@ -650,12 +650,27 @@ export class WarehousePgLedgerWriter extends WarehouseTxWriter {
       : String(dto.nationalOrder ?? '').trim() || String(dto.globalOrder ?? '').trim();
     if (!ref) return null;
 
+    /*
+     * An order reference is matched against the column it was posted in, not
+     * against both.
+     *
+     * The two columns are two different sequences. Shopify numbers each
+     * store's orders from its own, so Local #1001 and Global #1001 are
+     * different orders that happen to share a number -- and matching both
+     * columns would refuse the second as a duplicate of the first, which is
+     * a sale the warehouse cannot book and no message that explains why.
+     *
+     * This narrows the guard, so it was checked against the ledger before
+     * being changed: 35,684 national and 4,178 global references, none of
+     * them appearing as both, and no row with both columns set. Nothing that
+     * is refused today stops being refused; what changes is only the case
+     * that cannot arise until a second store exists.
+     */
+    const column = dto.globalOrder ? 'global_order' : 'national_order';
     const match = type.dup === 'patch'
       ? `btrim(COALESCE(m.patch,'')) = $1`
-      : `(btrim(COALESCE(m.national_order,'')) = $1
-       OR btrim(COALESCE(m.global_order,'')) = $1
-       OR btrim(COALESCE(m.national_order,'')) = '#' || $1
-       OR btrim(COALESCE(m.global_order,'')) = '#' || $1)`;
+      : `(btrim(COALESCE(m.${column},'')) = $1
+       OR btrim(COALESCE(m.${column},'')) = '#' || $1)`;
 
     const r = await c.query(
       `SELECT to_char(m.business_date,'YYYY-MM-DD') AS day,
