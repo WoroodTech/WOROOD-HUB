@@ -61,8 +61,10 @@ export class WebhookProcessor {
    *
    * Returns false when the event is stale.
    */
-  applyEvent(topic: string, payload: any, triggeredAt: any): Promise<boolean> {
-    return this.apply(topic, payload, triggeredAt);
+  applyEvent(
+    topic: string, payload: any, triggeredAt: any, shopId?: string,
+  ): Promise<boolean> {
+    return this.apply(topic, payload, triggeredAt, shopId);
   }
 
   /**
@@ -122,7 +124,7 @@ export class WebhookProcessor {
 
     let applied: boolean;
     try {
-      applied = await this.apply(ev.topic, ev.payload, ev.triggered_at);
+      applied = await this.apply(ev.topic, ev.payload, ev.triggered_at, ev.shop_id);
       await query(
         `UPDATE sd_webhook_events SET status = $2, processed_at = now(), attempts = attempts + 1
           WHERE id = $1`, [eventId, applied ? 'PROCESSED' : 'STALE']);
@@ -156,16 +158,25 @@ export class WebhookProcessor {
    * later event can arrive first: every write applies only if the payload is at
    * least as new as what is already stored.
    */
-  private async apply(topic: string, payload: any, triggeredAt: Date | null): Promise<boolean> {
-    const shop = await this.shops.get();
-    if (topic === 'shop/update') return this.applyShopUpdate();
-    if (topic === 'app/uninstalled') return this.applyUninstall();
-    if (topic === 'customers/delete') return this.applyCustomerDeletion(payload);
-    if (topic.startsWith('customers/')) return this.applyCustomer(shop.id, payload);
-    if (topic.startsWith('checkouts/')) return this.applyCheckout(topic, payload);
-    if (topic === 'orders/delete') return this.applyOrderDeletion(payload);
-    if (topic.startsWith('orders/')) return this.applyOrder(shop.id, payload, triggeredAt);
-    if (topic === 'refunds/create') return this.applyRefund(payload);
+  private async apply(
+    topic: string, payload: any, triggeredAt: Date | null, shopId?: string,
+  ): Promise<boolean> {
+    /* Which store this belongs to is already decided and already recorded:
+       the ingress verified the delivery against one store's secret and wrote
+       that store's id onto the event row. Re-deriving it here would be a
+       second, independent guess that can disagree with the first.
+
+       The fallback exists for callers from before there were two stores --
+       `applyEvent` without an id -- and resolves to Local exactly as it did. */
+    const sid = shopId ?? (await this.shops.get()).id;
+    if (topic === 'shop/update') return this.applyShopUpdate(sid);
+    if (topic === 'app/uninstalled') return this.applyUninstall(sid);
+    if (topic === 'customers/delete') return this.applyCustomerDeletion(sid, payload);
+    if (topic.startsWith('customers/')) return this.applyCustomer(sid, payload);
+    if (topic.startsWith('checkouts/')) return this.applyCheckout(sid, topic, payload);
+    if (topic === 'orders/delete') return this.applyOrderDeletion(sid, payload);
+    if (topic.startsWith('orders/')) return this.applyOrder(sid, payload, triggeredAt);
+    if (topic === 'refunds/create') return this.applyRefund(sid, payload);
     return true;
   }
 
@@ -294,9 +305,14 @@ export class WebhookProcessor {
    * This matters more than it looks. Timezone decides how every ShopifyQL query
    * buckets a day, and currency labels every money figure on every dashboard.
    */
-  private async applyShopUpdate(): Promise<boolean> {
-    const before = await this.shops.get();
-    const after = await this.sync.syncShopSettings();
+  private async applyShopUpdate(shopId: string): Promise<boolean> {
+    const before = await one<any>(`SELECT * FROM sd_shops WHERE id = $1`, [shopId]);
+    if (!before) return true;
+    /* Re-read from the store that actually changed. Reading Local's settings
+       in response to Global's shop/update would compare one store's currency
+       and timezone against the other's and write the answer onto the wrong
+       row -- and timezone decides how every day is bucketed. */
+    const after = await this.sync.syncShopSettings(before.channel);
     if (after.timezone !== before.iana_timezone || after.currency !== before.currency_code) {
       this.log.warn(
         `shop settings changed: ${before.currency_code}/${before.iana_timezone} → ` +
@@ -317,24 +333,34 @@ export class WebhookProcessor {
    * dashboards keep rendering the last figures they had and look healthy for
    * as long as anyone cares to read them.
    */
-  private async applyUninstall(): Promise<boolean> {
+  private async applyUninstall(shopId: string): Promise<boolean> {
     this.log.error(
-      'The Shopify app has been uninstalled. No further webhooks will arrive and ' +
-      'every sync will fail from now on. The dashboards will keep showing the ' +
-      'last data they received.');
+      `The Shopify app has been uninstalled from shop ${shopId}. No further ` +
+      'webhooks will arrive for it and every sync against it will fail from ' +
+      'now on. The dashboards will keep showing the last data they received.');
+    /* This store's sync state. `(SELECT id FROM sd_shops LIMIT 1)` used to be
+       an exact synonym for "the shop", and stopped being one the moment a
+       second row could exist: one store being uninstalled would have marked
+       whichever row happened to come back first as dead, which can be the
+       store that is still working. */
     await query(
       `UPDATE sd_sync_state SET status = 'ERROR',
               error = 'App uninstalled from Shopify'
-        WHERE shop_id = (SELECT id FROM sd_shops LIMIT 1)`);
+        WHERE shop_id = $1`, [shopId]);
     return true;
   }
 
-  private async applyCustomerDeletion(payload: any): Promise<boolean> {
+  private async applyCustomerDeletion(shopId: string, payload: any): Promise<boolean> {
     const gid = payload?.admin_graphql_api_id ?? payload?.id;
     if (!gid) return false;
+    /* Scoped by shop. A Shopify gid is unique within a store and says nothing
+       across stores, which is why 0091 made the key composite -- an unscoped
+       match here would delete the other store's customer, and the row would
+       look like an ordinary deletion afterwards. */
     const res = await query(
       `UPDATE sd_customers SET deleted_at = now()
-        WHERE shopify_gid = $1 AND deleted_at IS NULL RETURNING id`, [String(gid)]);
+        WHERE shop_id = $1 AND shopify_gid = $2 AND deleted_at IS NULL
+        RETURNING id`, [shopId, String(gid)]);
     if (res.length) this.log.log(`customer ${gid} deleted in Shopify — mirrored as removed`);
     return true;
   }
@@ -354,12 +380,16 @@ export class WebhookProcessor {
    * an hour to learn that someone came back would make the recovery rate
    * lag exactly when someone is watching it.
    */
-  private async applyCheckout(topic: string, payload: any): Promise<boolean> {
+  private async applyCheckout(
+    shopId: string, topic: string, payload: any,
+  ): Promise<boolean> {
     const gid = payload?.admin_graphql_api_id;
     if (!gid) return true;
 
     if (topic === 'checkouts/delete') {
-      await query(`DELETE FROM sd_abandoned_checkouts WHERE shopify_gid = $1`, [String(gid)]);
+      await query(
+        `DELETE FROM sd_abandoned_checkouts WHERE shop_id = $1 AND shopify_gid = $2`,
+        [shopId, String(gid)]);
       return true;
     }
 
@@ -367,22 +397,22 @@ export class WebhookProcessor {
     if (payload.completed_at) {
       const res = await query(
         `UPDATE sd_abandoned_checkouts
-            SET completed_at = COALESCE(completed_at, $2), shopify_updated_at = now()
-          WHERE shopify_gid = $1 RETURNING id`,
-        [String(gid), payload.completed_at]);
+            SET completed_at = COALESCE(completed_at, $3), shopify_updated_at = now()
+          WHERE shop_id = $1 AND shopify_gid = $2 RETURNING id`,
+        [shopId, String(gid), payload.completed_at]);
       if (res.length) this.log.log(`checkout ${gid} recovered`);
     }
     return true;
   }
 
-  private async applyOrderDeletion(payload: any): Promise<boolean> {
+  private async applyOrderDeletion(shopId: string, payload: any): Promise<boolean> {
     const gid = payload?.admin_graphql_api_id ?? payload?.id;
     if (!gid) return false;
 
     const res = await query(
       `UPDATE sd_orders SET deleted_at = now()
-        WHERE shopify_gid = $1 AND deleted_at IS NULL
-        RETURNING id`, [String(gid)]);
+        WHERE shop_id = $1 AND shopify_gid = $2 AND deleted_at IS NULL
+        RETURNING id`, [shopId, String(gid)]);
 
     if (res.length) {
       this.log.log(`order ${gid} deleted in Shopify — mirrored as removed`);
@@ -391,7 +421,8 @@ export class WebhookProcessor {
          deleted order keeps contributing to the customer's spend indefinitely,
          which is the one place a soft delete can still be counted. */
       const owner = await one(
-        `SELECT customer_id FROM sd_orders WHERE shopify_gid = $1`, [String(gid)]);
+        `SELECT customer_id FROM sd_orders WHERE shop_id = $1 AND shopify_gid = $2`,
+        [shopId, String(gid)]);
       if (owner?.customer_id) {
         await this.sync.refreshCustomerSpend([owner.customer_id]);
       }
@@ -403,8 +434,12 @@ export class WebhookProcessor {
     const gid = o.admin_graphql_api_id ?? o.id;
     const updatedAt = new Date(o.updated_at ?? triggeredAt ?? Date.now());
 
+    /* Scoped: the staleness comparison must be against THIS store's copy of
+       the order. Against the other store's, an unrelated order sharing the gid
+       decides whether this payload is applied or silently dropped. */
     const existing = await one(
-      `SELECT id, shopify_updated_at FROM sd_orders WHERE shopify_gid = $1`, [String(gid)]);
+      `SELECT id, shopify_updated_at FROM sd_orders
+        WHERE shop_id = $1 AND shopify_gid = $2`, [shopId, String(gid)]);
     if (existing && new Date(existing.shopify_updated_at) > updatedAt) {
       return false; // stale: recorded and discarded, not applied
     }
@@ -529,10 +564,15 @@ export class WebhookProcessor {
    * re-read after the refund is stored, which settles both the money and the
    * financial status regardless of delivery order.
    */
-  private async applyRefund(r: any): Promise<boolean> {
+  private async applyRefund(shopId: string, r: any): Promise<boolean> {
+    /* A suffix match on the numeric order id, scoped to this store. The LIKE
+       was already loose -- it matches any gid ending in those digits -- and
+       across two stores it becomes loose enough to attach one store's refund
+       to the other store's order. shop_id is what makes it a single answer. */
     const order = await one(
-      `SELECT id, shopify_gid FROM sd_orders WHERE shopify_gid LIKE '%' || $1`,
-      [String(r.order_id)]);
+      `SELECT id, shopify_gid FROM sd_orders
+        WHERE shop_id = $1 AND shopify_gid LIKE '%' || $2`,
+      [shopId, String(r.order_id)]);
     if (!order) return true;
 
     await query(
