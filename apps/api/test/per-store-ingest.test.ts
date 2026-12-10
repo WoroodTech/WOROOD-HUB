@@ -292,6 +292,14 @@ function sourceGuards() {
   ok('no caller announces without a shop',
      !/announce\(ev\.topic,\s*ev\.payload\)/.test(PROCESSOR + WORKER));
 
+  /* --- the claim is released on every failure path --------------------- */
+  ok('a failure while choosing or starting the export records ERROR',
+     /\} catch \(e: any\) \{\s*await markFailed\(e\);\s*throw e;/.test(SYNC));
+  ok('the failure recorder is shared, not duplicated',
+     (SYNC.match(/await markFailed\(e\)/g) ?? []).length === 2);
+  ok('markFailed clears the RUNNING claim by writing ERROR',
+     /const markFailed = async \(e: any\) => \{[\s\S]{0,400}?status = 'ERROR'/.test(SYNC));
+
   /* --- the lookup itself ----------------------------------------------- */
   ok('ShopContext exposes channelOf',
      /async channelOf\(shopId:\s*string \| null \| undefined\):\s*Promise<Channel>/.test(SHOPCTX));
