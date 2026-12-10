@@ -213,8 +213,12 @@ export class StoreCreditService {
     const accounts = data?.customer?.storeCreditAccounts?.nodes ?? [];
     if (!accounts.length) return 0;
 
+    /* Within this shop. The balance written below is the store's own, and
+       attaching it to a customer row owned by another would put one store's
+       credit on another store's dashboard. */
     const customer = await one(
-      `SELECT id FROM sd_customers WHERE shopify_gid = $1`, [customerGid]);
+      `SELECT id FROM sd_customers
+        WHERE shopify_gid = $1 AND shop_id = $2`, [customerGid, shop.id]);
     if (!customer) return 0;
 
     let n = 0;
@@ -299,7 +303,8 @@ export class StoreCreditService {
         const customerGid = accountToCustomer.get(obj.__parentId);
         if (!customerGid) continue;
         const customer = await one(
-          `SELECT id FROM sd_customers WHERE shopify_gid = $1`, [customerGid]);
+          `SELECT id FROM sd_customers
+            WHERE shopify_gid = $1 AND shop_id = $2`, [customerGid, shop.id]);
         /* Counted, not silently dropped.
         
            A customer Shopify knows about but the mirror does not is not a

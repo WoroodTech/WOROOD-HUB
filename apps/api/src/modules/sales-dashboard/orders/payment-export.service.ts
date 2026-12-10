@@ -11,6 +11,7 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { one, query } from '../../../common/db';
 import { Principal } from '../../../common/auth';
 import { AuditService } from '../../../core/core.module';
+import { ShopContext } from '../analytics/snapshot.service';
 
 /**
  * Where the first export begins.
@@ -37,19 +38,38 @@ export interface ExportRow {
 export class PaymentExportService {
   private readonly log = new Logger('PaymentExport');
 
-  constructor(private readonly audit: AuditService) {}
+  constructor(
+    private readonly audit: AuditService,
+    private readonly shops: ShopContext,
+  ) {}
 
   /** What the next export would cover, for the button to say so. */
   async preview(range?: { from?: string; to?: string }) {
     const picked = parseRange(range);
     const from = picked?.from ?? await this.nextFrom();
     const to = picked?.to ?? null;
-    const row = await one<any>(
+    /* Local, and only Local.
+     *
+     * This query filtered on a date and nothing else, which was indis-
+     * tinguishable from correct while one store existed. A second one would
+     * have walked straight into the accountant's settlement file -- in
+     * another currency, against a gateway they do not reconcile, and with
+     * nothing in the output saying where the rows came from. Global
+     * settlement is a separate thing that has not been designed yet; until
+     * it is, this export means the Local store.
+     *
+     * `local()` reads and does not create. A preview is a read, and asking
+     * what the next export would cover is not a reason to write a shop row
+     * into an empty database. Without one there are no orders either, so
+     * zero is the honest count rather than a number conjured by the asking. */
+    const shop = await this.shops.local();
+    const row = shop ? await one<any>(
       `SELECT count(*) AS n FROM sd_orders
-        WHERE deleted_at IS NULL AND NOT test
+        WHERE shop_id = $3
+          AND deleted_at IS NULL AND NOT test
           AND shopify_created_at >= $1
           AND ($2::timestamptz IS NULL OR shopify_created_at < $2)`,
-      [from, to]);
+      [from, to, shop.id]) : null;
     const last = await one<any>(
       `SELECT exported_at, rows FROM sd_payment_exports
         ORDER BY exported_at DESC LIMIT 1`);
@@ -90,15 +110,20 @@ export class PaymentExportService {
     const from = picked?.from ?? await this.nextFrom();
     const to = picked?.to ?? new Date();
 
-    const rows = await query<any>(
+    /* The same store the preview counted. Two queries that disagree about
+       scope would hand over a different number of rows from the one the
+       screen promised, and nobody would think to check. */
+    const shop = await this.shops.local();
+    const rows = shop ? await query<any>(
       `SELECT o.name, o.shopify_created_at, o.payment_id, o.payment_authorization,
               o.payment_gateway, o.total_price, o.currency_code, o.financial_status
          FROM sd_orders o
-        WHERE o.deleted_at IS NULL AND NOT o.test
+        WHERE o.shop_id = $3
+          AND o.deleted_at IS NULL AND NOT o.test
           AND o.shopify_created_at >= $1
           AND o.shopify_created_at < $2
         ORDER BY o.shopify_created_at`,
-      [from, to]);
+      [from, to, shop.id]) : [];
 
     const out: ExportRow[] = rows.map((r) => ({
       orderName: r.name,
