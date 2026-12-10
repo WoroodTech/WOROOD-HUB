@@ -163,7 +163,7 @@ export class AbandonedCheckoutService {
           completed_at, customer_id, total_price, currency_code, line_item_count,
           contact_email, contact_phone, contact_name, ship_city, ship_country, recovery_url)
        VALUES ($1,$2,'CHECKOUT',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-       ON CONFLICT (shopify_gid) DO UPDATE SET
+       ON CONFLICT (shop_id, shopify_gid) DO UPDATE SET
          shopify_updated_at = EXCLUDED.shopify_updated_at,
          -- The field that turns an abandonment into a recovery. Never unset it:
          -- a later edit to a completed checkout must not make it look open again.

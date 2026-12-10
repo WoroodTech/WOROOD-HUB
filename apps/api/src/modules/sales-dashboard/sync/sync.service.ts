@@ -166,7 +166,7 @@ export class SyncService {
              -- cancellation that is the wrong one. refreshCustomerSpend recomputes
              -- it, first_order_at and last_order_at from our own orders at the end
              -- of the batch.
-             ON CONFLICT (shopify_gid) DO UPDATE SET
+             ON CONFLICT (shop_id, shopify_gid) DO UPDATE SET
                display_name = EXCLUDED.display_name,
                email = EXCLUDED.email, phone = EXCLUDED.phone
              RETURNING id`,
@@ -194,7 +194,7 @@ export class SyncService {
               payment_id, payment_authorization, payment_gateway, payment_receipt)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
                    $21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35)
-           ON CONFLICT (shopify_gid) DO UPDATE SET
+           ON CONFLICT (shop_id, shopify_gid) DO UPDATE SET
              -- Never null an existing customer link.
              --
              -- Not every source of an order carries the customer. The webhook
@@ -360,7 +360,7 @@ export class SyncService {
                   title, variant_title, sku, quantity, current_quantity, original_total, discounted_total,
                   unfulfilled_quantity, variant_sku)
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-               ON CONFLICT (shopify_gid) DO UPDATE SET
+               ON CONFLICT (order_id, shopify_gid) DO UPDATE SET
                  -- Corrected and pruned, not merely inserted. DO NOTHING froze
                  -- an edited line at its original figures and left a removed
                  -- line in the mirror for ever; order edits are ordinary on a
@@ -417,7 +417,7 @@ export class SyncService {
           await c.query(
             `INSERT INTO sd_refunds (order_id, shopify_gid, total_refunded, shopify_created_at)
              VALUES ($1,$2,$3,$4)
-             ON CONFLICT (shopify_gid) DO UPDATE SET
+             ON CONFLICT (order_id, shopify_gid) DO UPDATE SET
                order_id = EXCLUDED.order_id,
                total_refunded = EXCLUDED.total_refunded`,
             [row.id, rf.id, shopMoney(rf.totalRefundedSet), rf.createdAt]);

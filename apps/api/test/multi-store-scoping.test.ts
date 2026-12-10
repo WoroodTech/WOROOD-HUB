@@ -107,7 +107,7 @@ async function main() {
          (shop_id, shopify_gid, name, currency_code, total_price,
           shopify_created_at, shopify_updated_at, test, financial_status)
        VALUES ($1,$2,$3,$4,100, now(), now(), false, 'PAID')
-       ON CONFLICT (shopify_gid) DO UPDATE SET name = EXCLUDED.name
+       ON CONFLICT (shop_id, shopify_gid) DO UPDATE SET name = EXCLUDED.name
        RETURNING id`, [shopId, gid, REF, cur]);
     made.push(row!.id);
   }
@@ -217,7 +217,7 @@ async function main() {
             shopify_created_at, shopify_updated_at, test, financial_status)
          VALUES ($1,'gid://shopify/Order/scoping-test-twin',$2,'EGP',100,
                  now(), now(), false, 'PAID')
-         ON CONFLICT (shopify_gid) DO UPDATE SET name = EXCLUDED.name
+         ON CONFLICT (shop_id, shopify_gid) DO UPDATE SET name = EXCLUDED.name
          RETURNING id`, [local.id, REF]);
       made.push(twin!.id);
 
@@ -285,11 +285,16 @@ async function main() {
       const retry   = method(notes, 'async retryFailed(');
 
       check('publish reads the order\'s store', /shop_id/.test(publish));
-      check('and refuses an order belonging to another store',
-        /order\.shop_id\s*!==/.test(publish));
-      check('the store is checked before Shopify is called',
-        publish.indexOf('order.shop_id !==') >= 0
-        && publish.indexOf('order.shop_id !==') < publish.indexOf('graphql'));
+      /* Phase 1 refused an order from another store, because there was one
+         client and nothing to route to. Phase 2 routes instead -- the routing
+         itself is asserted in multi-store-registry.test.ts. What this suite
+         still owns is the ordering: the store must be resolved before
+         anything is sent, not after. */
+      check('and resolves the client from that store rather than assuming one',
+        /clientFor\(order\.shop_id\)/.test(publish));
+      check('the store is resolved before Shopify is called',
+        publish.indexOf('clientFor(order.shop_id)') >= 0
+        && publish.indexOf('clientFor(order.shop_id)') < publish.indexOf('graphql'));
       check('the stuck-notes sweep is scoped to one store',
         /shop_id\s*=\s*\$/.test(retry));
 
@@ -325,8 +330,9 @@ async function main() {
     section('ShopContext says which store it means');
     {
       check('a Local accessor exists', /async local\(\)/.test(shopCtx));
-      check('the ambient get() is still there for callers not yet converted',
-        /async get\(\)/.test(shopCtx));
+      check('the ambient get() is still there, and still means the configured store',
+        /async get\(channel\?: Channel\)/.test(shopCtx));
+      check('with a by-name accessor beside it', /async byChannel\(/.test(shopCtx));
 
       /*
        * Reading is not creating.
@@ -386,20 +392,20 @@ async function main() {
         && !/shops\.get\(\)/.test(method(payment, 'async preview(')));
     }
 
-    /* ----------------------------------------- what phase 2 still owes -- */
-    section('Still outstanding, by design');
+    /* ------------------------------------------- what phase 2 delivered -- */
+    section('The schema these queries were written against');
     {
       const idx = await query<any>(
         `SELECT indexname FROM pg_indexes
           WHERE tablename = 'sd_orders' AND indexdef LIKE '%shop_id%name%'`);
-      check('no (shop_id, name) index yet — phase 2 migration 0092',
-        idx.length === 0, 'it exists; this guard can go');
+      check('the (shop_id, name) lookup is indexed — migration 0092 landed',
+        idx.length > 0, 'still missing');
 
       const uniq = await one<any>(
         `SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
           WHERE conrelid = 'sd_orders'::regclass AND contype = 'u'`);
-      check('sd_orders.shopify_gid is still globally unique — phase 2 migration 0091',
-        /UNIQUE \(shopify_gid\)/.test(uniq?.def ?? ''), uniq?.def ?? 'none');
+      check('sd_orders is unique per store, not globally — migration 0091 landed',
+        /UNIQUE \(shop_id, shopify_gid\)/.test(uniq?.def ?? ''), uniq?.def ?? 'none');
     }
   } finally {
     /* `sd_bulk_comment_targets.order_id` has no ON DELETE CASCADE -- only

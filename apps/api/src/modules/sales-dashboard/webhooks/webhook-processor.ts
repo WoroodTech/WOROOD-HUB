@@ -442,7 +442,7 @@ export class WebhookProcessor {
           total_shipping, total_refunded, net_payment, total_outstanding,
           ship_city, ship_province, ship_country)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
-       ON CONFLICT (shopify_gid) DO UPDATE SET
+       ON CONFLICT (shop_id, shopify_gid) DO UPDATE SET
          name = EXCLUDED.name, cancelled_at = EXCLUDED.cancelled_at,
          cancel_reason = EXCLUDED.cancel_reason,
          shopify_updated_at = EXCLUDED.shopify_updated_at,
@@ -504,7 +504,7 @@ export class WebhookProcessor {
       `INSERT INTO sd_customers (shop_id, shopify_gid, orders_count, total_spent,
           display_name, email, phone, shopify_created_at, shopify_updated_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-       ON CONFLICT (shopify_gid) DO UPDATE SET
+       ON CONFLICT (shop_id, shopify_gid) DO UPDATE SET
          display_name = EXCLUDED.display_name, email = EXCLUDED.email,
          phone = EXCLUDED.phone, shopify_updated_at = EXCLUDED.shopify_updated_at`,
       [shopId, String(gid), c.orders_count ?? 0, parseFloat(c.total_spent ?? '0'),
@@ -540,7 +540,7 @@ export class WebhookProcessor {
        -- Corrective: a refund amount can be adjusted after it is recorded, and
        -- DO NOTHING would freeze whichever value arrived first.
        VALUES ($1,$2,$3,$4,$5)
-       ON CONFLICT (shopify_gid) DO UPDATE SET
+       ON CONFLICT (order_id, shopify_gid) DO UPDATE SET
          total_refunded = EXCLUDED.total_refunded, note = EXCLUDED.note`,
       [order.id, String(r.admin_graphql_api_id ?? r.id),
        parseFloat(r.total_refunded ?? '0'), r.created_at ?? new Date(), r.note ?? null]);

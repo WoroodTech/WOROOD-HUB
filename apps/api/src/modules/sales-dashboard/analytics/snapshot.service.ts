@@ -17,7 +17,7 @@ import { withJobLock } from '../../../common/job-lock';
  *  whichever trigger asked for them. */
 const SNAPSHOT_REFRESH_LOCK = 'sales:snapshot-refresh';
 import { DateTime } from 'luxon';
-import { config } from '../../../common/config';
+import { config, Channel } from '../../../common/config';
 import { one, query } from '../../../common/db';
 import { ShopifyService, ShopifyQlResult } from '../shopify/shopify.service';
 
@@ -25,6 +25,10 @@ export interface Shop {
   id: string; myshopify_domain: string; name: string; iana_timezone: string;
   currency_code: string; money_format: string | null; plan_name: string | null;
   api_version: string; cost_restore_rate: number;
+  /** Which store this is for, as against which domain it answers on. Added by
+   *  migration 0090; 'LOCAL' on every row that existed before it. */
+  channel: Channel;
+  is_active: boolean;
 }
 
 @Injectable()
@@ -40,9 +44,31 @@ export class ShopContext {
     this.cached = null;
   }
 
-  /** One row per connected store. Created on first use so the module works on a
-   *  fresh database; the seeder upserts on the same unique key. */
-  async get(): Promise<Shop> {
+  /**
+   * One row per connected store. Created on first use so the module works on a
+   * fresh database; the seeder upserts on the same unique key.
+   *
+   * With no argument this is exactly what it has always been: the store this
+   * process was configured with, which is the Local one. Every existing caller
+   * keeps that behaviour unchanged, including the creation.
+   *
+   * With a channel it is the named store, and it does **not** create: a shop
+   * row standing for a store nobody has installed is worse than no row, because
+   * orders would begin resolving to it. `byChannel` is the method that says so
+   * by returning null; this overload exists only so the thirty-odd callers that
+   * mean "the current store" do not have to be rewritten to say LOCAL.
+   */
+  async get(channel?: Channel): Promise<Shop> {
+    if (channel && channel !== 'LOCAL') {
+      const named = await this.byChannel(channel);
+      if (!named) {
+        throw new Error(
+          `There is no ${channel} store in sd_shops. It has to be created and `
+          + `activated before anything can be read from or written to it.`);
+      }
+      return named;
+    }
+
     const existing = await this.local();
     if (existing) return existing;
 
@@ -87,6 +113,53 @@ export class ShopContext {
     const existing = await one<Shop>(
       `SELECT * FROM sd_shops WHERE myshopify_domain = $1`, [config.shopify.shopDomain]);
     return existing ? (this.cached = existing) : null;
+  }
+
+  /**
+   * A store by what it is for, rather than by the domain it answers on.
+   *
+   * Reads and never creates, for the reason in `get()`. `is_active` is part of
+   * the question and not a detail: a store that has been turned off must stop
+   * being resolvable, or an order would still allocate stock against it.
+   *
+   * Not cached. The Local row is cached because it is read on nearly every
+   * request and cannot change identity while the process runs; a Global row
+   * can appear, be activated, or be turned off during the life of a process,
+   * and a cache would hold the state from before.
+   */
+  async byChannel(channel: Channel): Promise<Shop | null> {
+    if (channel === 'LOCAL') {
+      const cached = await this.local();
+      if (cached) return cached;
+    }
+    /* Read as a list, not as `one()`.
+     *
+     * Nothing in the database stops two active rows answering to one channel
+     * -- see migration 0090 for why a unique index was the wrong instrument
+     * -- so the ambiguity is caught here, where it can be reported. `one()`
+     * would have returned whichever row the planner reached first, and every
+     * figure downstream would then be right for one store and wrong for the
+     * other with nothing to show which had been used. Allocation reads this
+     * to decide which shelf an order comes off, so a silent pick here is a
+     * silent pick about stock. */
+    const rows = await query<Shop>(
+      `SELECT * FROM sd_shops WHERE channel = $1 AND is_active
+        ORDER BY created_at`, [channel]);
+    if (rows.length > 1) {
+      throw new Error(
+        `There are ${rows.length} active stores claiming to be ${channel} `
+        + `(${rows.map((r) => r.myshopify_domain).join(', ')}). Which one is `
+        + `meant cannot be decided here, so nothing was read or written. `
+        + `Deactivate the rows that are not the ${channel} store.`);
+    }
+    return rows[0] ?? null;
+  }
+
+  /** The channels that actually have an active row, in a stable order. */
+  async channels(): Promise<Channel[]> {
+    const rows = await query<{ channel: Channel }>(
+      `SELECT channel FROM sd_shops WHERE is_active ORDER BY channel`);
+    return rows.map((r) => r.channel);
   }
 }
 
