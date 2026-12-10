@@ -53,6 +53,8 @@ import {
 } from '@nestjs/common';
 import { CurrentUser, Permissions, Principal, can } from '../../common/auth';
 import { one, query } from '../../common/db';
+import { SalesDashboardModule } from '../sales-dashboard/sales-dashboard.module';
+import type { Channel } from '../../common/config';
 import { registerHubModule } from '../../core/hub-registry';
 import { CoreModule } from '../../core/core.module';
 import { WarehouseReader } from './read/warehouse-reader';
@@ -277,8 +279,28 @@ export class WarehouseController {
    */
   @Get('orders/lookup')
   @Permissions(WAREHOUSE_PERMISSIONS.TX_WRITE)
-  lookupOrder(@Query('reference') reference: string) {
-    return this.orders.lookup(reference);
+  lookupOrder(
+    @Query('reference') reference: string,
+    @Query('store') store: string,
+  ) {
+    /*
+     * The store is required, and there is no default.
+     *
+     * Defaulting to Local would be the dangerous kind of convenience: the
+     * same reference exists in both stores, so a missing parameter would
+     * silently search the wrong one and return a real order with real lines
+     * that nothing downstream could tell was the wrong order. Refusing costs
+     * a round trip the first time somebody forgets; guessing costs stock off
+     * the wrong shelf against an order that did not ship.
+     */
+    const wanted = String(store ?? '').trim().toUpperCase();
+    if (wanted !== 'LOCAL' && wanted !== 'GLOBAL') {
+      throw new BadRequestException(
+        'Choose a store — Local or Global — before searching for an order. '
+        + 'The same order number exists in both, so which one is meant '
+        + 'cannot be worked out from the number.');
+    }
+    return this.orders.lookup(reference, wanted as Channel);
   }
 
   /** Post the whole patch — all of it, or none. */
@@ -1278,7 +1300,11 @@ const domainBindings = () => WAREHOUSE_DOMAINS.map(([token, impl]) => ({
 }));
 
 @Module({
-  imports: [CoreModule, CatalogueModule],
+  /* SalesDashboardModule for ShopContext: NEW ORDER resolves the selected
+     store with the same resolver the sales module uses, rather than a second
+     copy of that logic living here. It exports ShopContext and imports only
+     CoreModule, so there is no cycle. */
+  imports: [CoreModule, CatalogueModule, SalesDashboardModule],
   controllers: [WarehouseController],
   providers: [
     /*
