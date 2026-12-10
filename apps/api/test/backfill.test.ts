@@ -292,7 +292,12 @@ async function main() {
         }),
       },
     };
-    const svc = new BackfillService(shopify as any);
+    /* The registry as well as the service: polling a bulk operation now asks
+       the registry for the store that created it, because a bulk operation id
+       means nothing to any other shop. For LOCAL the registry hands back the
+       very object `shopify.source` is, so this stub is the whole of it. */
+    const svc = new BackfillService(
+      shopify as any, { for: () => shopify.source } as any);
     (svc as any).download = async (_url: string, onBatch: any, o: any = {}) =>
       streamBulkJsonl(asStream(truncated), {
         batchSize: 100, windowSize: 100, skipLines: o.skipLines, onBatch, onProgress: o.onProgress,

@@ -124,8 +124,14 @@ export class BackfillService {
   /** Cleared for the process once Shopify refuses the protected fields, so a
    *  retry of a large export does not spend another few minutes rediscovering
    *  the same denial. Reset by a restart, which is also when access granted in
-   *  the Dev Dashboard would take effect. */
-  private includeCustomerFields = true;
+   *  the Dev Dashboard would take effect.
+   *
+   *  Held per store. The two apps are granted protected customer data access
+   *  separately, so one being refused says nothing about the other -- shared,
+   *  a single denial on the newer store silently stripped customer identity
+   *  from every subsequent Local import as well, and the only symptom was
+   *  history arriving with no customers attached. */
+  private includeCustomerFields: Record<Channel, boolean> = { LOCAL: true, GLOBAL: true };
 
   constructor(
     private shopify: ShopifyService,
@@ -161,12 +167,15 @@ export class BackfillService {
    * *silently* -- the query does not error, it simply returns fewer rows. That
    * is why the note below is returned rather than assumed away.
    */
-  private lastSince?: string;
+  /** Per store, for the same reason as `includeCustomerFields`: the retry
+   *  below re-runs the export, and re-running Global's with Local's window
+   *  imports the wrong span of history. */
+  private lastSince: Partial<Record<Channel, string | undefined>> = {};
 
   async start(
     since?: string, channel: Channel = 'LOCAL',
   ): Promise<{ operationId: string; note?: string }> {
-    this.lastSince = since;
+    this.lastSince[channel] = since;
     if (this.client(channel).kind !== 'live') {
       throw new Error('Backfill requires the live Shopify source; set SHOPIFY_TOKEN_STRATEGY');
     }
@@ -182,7 +191,7 @@ export class BackfillService {
      * and a puzzled operator to read. Reconciliation carries refunds on the
      * paged path, so the mirror still gets them; the backfill's job is the bulk
      * of the history, not every last column of it. */
-    const query = this.buildQuery(filter, this.includeCustomerFields);
+    const query = this.buildQuery(filter, this.includeCustomerFields[channel]);
 
     const data = await this.client(channel).graphql<any>(
       `mutation($q: String!) {
@@ -251,12 +260,17 @@ export class BackfillService {
         operationId: string; url: string; objectCount: number;
       }) => Promise<void>;
     } = {},
+    channel: Channel = 'LOCAL',
   ): Promise<BackfillResult> {
     const { timeoutMs = 15 * 60_000, intervalMs = 5_000 } = opts;
     const deadline = Date.now() + timeoutMs;
 
     while (Date.now() < deadline) {
-      const data = await this.shopify.source.graphql<any>(
+      /* The store the operation belongs to. A bulk operation id is only
+         meaningful to the shop that created it, so polling Local for Global's
+         operation reports "not found" and the import fails for a reason that
+         points nowhere near the cause. */
+      const data = await this.client(channel).graphql<any>(
         `query($id: ID!) {
            node(id: $id) {
              ... on BulkOperation { id status errorCode objectCount url }
@@ -309,7 +323,7 @@ export class BackfillService {
       }
 
       if (op.status !== 'RUNNING' && op.status !== 'CREATED') {
-        if (op.errorCode === 'ACCESS_DENIED' && this.includeCustomerFields) {
+        if (op.errorCode === 'ACCESS_DENIED' && this.includeCustomerFields[channel]) {
           /* Almost always the protected customer fields. Drop them and go
              again rather than handing the operator a failure they cannot act
              on without knowing which of thirty fields Shopify objected to. */
@@ -317,9 +331,11 @@ export class BackfillService {
             'Bulk export denied. Retrying without customer identity and shipping ' +
             'address — these need protected customer data access, which is granted ' +
             'in the Dev Dashboard and is separate from the read_customers scope.');
-          this.includeCustomerFields = false;
-          const retry = await this.start(this.lastSince);
-          return this.waitAndIngest(retry.operationId, ingest, { ...opts, timeoutMs, intervalMs, skipLines: 0 });
+          this.includeCustomerFields[channel] = false;
+          const retry = await this.start(this.lastSince[channel], channel);
+          return this.waitAndIngest(
+            retry.operationId, ingest,
+            { ...opts, timeoutMs, intervalMs, skipLines: 0 }, channel);
         }
         throw new Error(
           `bulk operation ${operationId} ended ${op.status}: ${op.errorCode ?? 'no error code'}`);
@@ -375,9 +391,9 @@ export class BackfillService {
    * is a decision the log records, rather than something that happens by
    * accident when a download 404s.
    */
-  async stillAvailable(operationId: string): Promise<boolean> {
+  async stillAvailable(operationId: string, channel: Channel = 'LOCAL'): Promise<boolean> {
     try {
-      const data = await this.shopify.source.graphql<any>(
+      const data = await this.client(channel).graphql<any>(
         `query($id: ID!) {
            node(id: $id) { ... on BulkOperation { id status url } }
          }`, { id: operationId });

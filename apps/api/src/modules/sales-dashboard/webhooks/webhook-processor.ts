@@ -7,7 +7,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { query, one } from '../../../common/db';
 import { config } from '../../../common/config';
 import { ShopContext, SnapshotService } from '../analytics/snapshot.service';
-import { redis, ShopifyService } from '../shopify/shopify.service';
+import { Channel } from '../../../common/config';
+import { redis, ShopifyService, ShopifyRegistry } from '../shopify/shopify.service';
 import { SyncService } from '../sync/sync.service';
 import { StoreCreditService } from '../sync/store-credit.service';
 
@@ -18,6 +19,7 @@ export class WebhookProcessor {
     private shops: ShopContext,
     private snapshots: SnapshotService,
     private shopify: ShopifyService,
+    private registry: ShopifyRegistry,
     private sync: SyncService,
     private credit: StoreCreditService,
   ) {}
@@ -76,7 +78,21 @@ export class WebhookProcessor {
    * None of it is allowed to fail the event -- it has already been applied, and
    * these are improvements on top.
    */
-  async announce(topic: string, payload: any) {
+  async announce(topic: string, payload: any, shopId?: string) {
+    /* The store this event was recorded under -- not whichever store the
+       process happens to be configured with.
+     *
+     * Hydration calls Shopify back for the full order. Asked of the wrong
+     * store, that read either finds nothing -- leaving a Global order
+     * permanently without its line items, because the reconciliation that is
+     * supposed to fill them in was equally Local-only -- or, where both stores
+     * have issued an order with the same numeric id, finds a different
+     * merchant's order and writes it over this one. Order ids are allocated
+     * per shop, so the collision is ordinary rather than unlikely.
+     *
+     * Takes the id rather than the channel so it reads the same as
+     * `applyEvent`, whose fourth argument is the same value from the same row. */
+    const channel = await this.shops.channelOf(shopId);
     await this.publish('order');
 
     /* The mirror is now current; the snapshots are not, and the dashboard
@@ -114,7 +130,7 @@ export class WebhookProcessor {
      * `orders/paid` is precisely the event where that changes. */
     if (topic === 'orders/create' || topic === 'orders/updated'
         || topic === 'orders/paid' || topic === 'orders/cancelled') {
-      await this.hydrateWithRetry(payload, topic);
+      await this.hydrateWithRetry(payload, topic, channel);
     }
   }
 
@@ -148,7 +164,7 @@ export class WebhookProcessor {
        Nothing after the status write may change the event's fate. It is
        finished; what remains is telling people about it. */
     if (applied) {
-      await this.announce(ev.topic, ev.payload).catch((e) =>
+      await this.announce(ev.topic, ev.payload, ev.shop_id).catch((e) =>
         this.log.warn(`event=${eventId} announce failed (already processed): ${e?.message ?? e}`));
     }
   }
@@ -220,10 +236,12 @@ export class WebhookProcessor {
    * reconciliation -- which is what the fifteen-minute sweep is for. The retry
    * covers a blip; it is not a substitute for the safety net.
    */
-  private async hydrateWithRetry(payload: any, topic: string): Promise<void> {
+  private async hydrateWithRetry(
+    payload: any, topic: string, channel: Channel = 'LOCAL',
+  ): Promise<void> {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        await this.hydrate(payload);
+        await this.hydrate(payload, channel);
         return;
       } catch (e: any) {
         if (attempt === 2) {
@@ -237,12 +255,13 @@ export class WebhookProcessor {
     }
   }
 
-  private async hydrate(payload: any): Promise<void> {
-    if (this.shopify.source.kind !== 'live') return;
+  private async hydrate(payload: any, channel: Channel = 'LOCAL'): Promise<void> {
+    const source = this.registry.for(channel);
+    if (source.kind !== 'live') return;
     const gid = payload?.admin_graphql_api_id;
     if (!gid) return;
 
-    const data = await this.shopify.source.graphql<any>(
+    const data = await source.graphql<any>(
       `query($id: ID!) {
          node(id: $id) {
            ... on Order {
@@ -278,7 +297,7 @@ export class WebhookProcessor {
 
     const node = data?.node;
     if (!node?.id) return;
-    await this.sync.upsertOrders([node]);
+    await this.sync.upsertOrders([node], channel);
     await this.publish('order');
   }
 

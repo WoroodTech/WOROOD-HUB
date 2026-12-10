@@ -538,7 +538,7 @@ export class SyncService {
     let operationId: string;
     let skipLines = 0;
 
-    if (resumable && await this.backfills.stillAvailable(prior.operationId)) {
+    if (resumable && await this.backfills.stillAvailable(prior.operationId, channel)) {
       operationId = prior.operationId;
       skipLines = Number(prior.linesProcessed ?? 0);
       this.log.warn(
@@ -551,7 +551,7 @@ export class SyncService {
         this.log.warn(
           `cannot resume backfill ${prior.operationId}: the export is no longer available. Starting a new one.`);
       }
-      const started = await this.backfills.start(since);
+      const started = await this.backfills.start(since, channel);
       if (started.note) this.log.warn(started.note);
       operationId = started.operationId;
     }
@@ -566,8 +566,14 @@ export class SyncService {
     await saveProgress({ operationId, linesProcessed: skipLines, written: 0 });
 
     try {
+      /* Both halves carry the channel. The export is polled on the store that
+         created it, and every order it yields is written under that store's
+         shop_id -- the import used to claim this store's lock, then run
+         against Local and write what it found as Local, so a Global backfill
+         reported success while Global stayed empty and Local was re-imported
+         behind it. */
       const result = await this.backfills.waitAndIngest(
-        operationId, (orders) => this.upsertOrders(orders),
+        operationId, (orders) => this.upsertOrders(orders, channel),
         {
           skipLines,
           /* Written after every batch, not at the end. The whole point is that
@@ -576,7 +582,7 @@ export class SyncService {
             operationId: p.operationId, url: p.url, objectCount: p.objectCount,
             linesProcessed: p.lines + skipLines, orders: p.orders, written: p.written,
           }),
-        });
+        }, channel);
 
       this.log.log(`backfill ingested ${result.orders} orders from ${result.objectCount} objects`);
       if (result.note) this.log.warn(`backfill: ${result.note}`);
@@ -1139,7 +1145,14 @@ export class SyncService {
           endCursor: conn?.pageInfo?.endCursor ?? null,
         };
       },
-      writePage: (nodes) => this.upsertOrders(nodes),
+      /* The same store the page was read from.
+       *
+       * Without the channel this wrote every order it had just fetched from
+       * THIS store under Local's shop_id. The read was already per-store, so
+       * the effect was not a missing sync but a mixing one: Global's orders,
+       * in Global's currency, filed under Local, fifteen minutes after Global
+       * was first registered and every fifteen minutes thereafter. */
+      writePage: (nodes) => this.upsertOrders(nodes, channel),
     });
 
     const { seen, written, complete, failure } = result;
