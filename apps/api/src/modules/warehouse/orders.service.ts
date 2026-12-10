@@ -24,7 +24,7 @@ import { WarehouseReader } from './read/warehouse-reader';
 import { WarehouseTxWriter } from './write/warehouse-writers';
 import { orderNumber } from './domain';
 import {
-  CatalogueEntry, UnresolvedSet, bySku, expandSets, isSetSku,
+  CatalogueEntry, UnresolvedSet, bySku, byDigits, expandSets, isSetSku,
 } from './write/set-expansion';
 import {
   MatchCandidate, MatchOutcome, buildMatchSources, matchShopifyLine,
@@ -577,6 +577,15 @@ export class WarehouseOrdersService {
      */
     const catalogue = bySku(items as CatalogueEntry[]);
 
+    /* The same catalogue indexed by product rather than by listing.
+     *
+     * A set and its components are not guaranteed to be listed in the same
+     * channel: the prefix is where a thing is sold and the digits are what it
+     * is, so `WGS-200016` and `WLPOS-210016` can be one set and its scarf.
+     * `expandSets` tries the set's own channel first and falls back to this.
+     * See `docs/SKU-SCHEME.md`. */
+    const products = byDigits(items as CatalogueEntry[]);
+
     /*
      * What has already been confirmed.
      *
@@ -614,13 +623,31 @@ export class WarehouseOrdersService {
       }, sources);
       outcomes.set(loose(String(l.title ?? '')),
         { ...out, sku: String(l.sku ?? '').trim() });
+
+      /* A channel nobody has registered here yet.
+       *
+       * The line is not refused for it -- the digits say which product it is
+       * whatever prefix they arrive under -- but a prefix the catalogue has
+       * never used is either a channel that opened without the Hub being
+       * told, or a SKU that is simply wrong. Both are worth somebody's
+       * attention, and neither is worth stopping an order for. */
+      if (out.unknownChannel) {
+        this.log.warn(JSON.stringify({
+          evt: 'warehouse.orders.sku.unknown_channel',
+          order: order.name,
+          channel: out.unknownChannel,
+          sku: String(l.sku ?? '').trim(),
+          resolved: out.item?.sku ?? null,
+          how: out.how,
+        }));
+      }
     }
 
     const expansion = expandSets(lines.map((l) => ({
       title: String(l.title ?? ''),
       quantity: Number(l.qty) || 0,
       resolved: outcomes.get(loose(String(l.title ?? '')))?.item ?? null,
-    })), catalogue);
+    })), catalogue, products);
 
     if (expansion.unresolved.length) {
       this.log.warn(JSON.stringify({

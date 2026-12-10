@@ -48,7 +48,7 @@
  * would say *these two products were always the same*, which is a claim about
  * the catalogue that no order line is evidence for.
  */
-import { CatalogueEntry } from './set-expansion';
+import { CatalogueEntry, digitsOf, parseSku } from './set-expansion';
 
 /** One catalogue item, as much of one as matching needs. */
 export interface MatchableItem {
@@ -68,7 +68,8 @@ export interface MatchCandidate {
 }
 
 /** How a line was matched, for the screen and for the log. */
-export type MatchHow = 'sku' | 'alias' | 'code' | 'name' | 'prefix' | 'none';
+export type MatchHow =
+  'sku' | 'alias' | 'channel' | 'code' | 'name' | 'prefix' | 'none';
 
 export interface MatchOutcome {
   /** The one catalogue item this line is, or null. */
@@ -81,6 +82,16 @@ export interface MatchOutcome {
    * about, and an undecided one is the whole reason this field exists.
    */
   candidates: MatchCandidate[];
+  /**
+   * A channel prefix the catalogue has never used, when the line wore one.
+   *
+   * Not a failure, and not the reason a line did or did not resolve. A SKU
+   * may arrive from a channel opened before anybody registered it here --
+   * `WGSA-100053` is the expected case -- and the digits still say which
+   * product it is, so the line resolves on them. This is set so somebody can
+   * be told the channel exists. See `docs/SKU-SCHEME.md`.
+   */
+  unknownChannel?: string;
 }
 
 /** Case and spacing only. Two strings are the same item or they are not. */
@@ -106,6 +117,17 @@ export interface MatchSources {
   byCode: Map<string, CatalogueEntry[]>;
   /** Normalised catalogue name to items. */
   byName: Map<string, CatalogueEntry[]>;
+  /**
+   * The six digits, without the channel, to the items carrying them.
+   *
+   * The digits are the product and the prefix is only where it is sold, so
+   * this is the index that answers "which product is this?" regardless of
+   * which channel's SKU arrived. A list, because two live items sharing a
+   * product code is a catalogue error this must see rather than resolve.
+   */
+  byDigits: Map<string, CatalogueEntry[]>;
+  /** Every channel prefix the catalogue actually uses. */
+  channels: Set<string>;
   /** The colour prefix, one and two words, to items. */
   byPrefix: Map<string, CatalogueEntry[]>;
 }
@@ -127,6 +149,8 @@ export function buildMatchSources(
   const byCode = new Map<string, CatalogueEntry[]>();
   const byName = new Map<string, CatalogueEntry[]>();
   const byPrefix = new Map<string, CatalogueEntry[]>();
+  const byDigits = new Map<string, CatalogueEntry[]>();
+  const channels = new Set<string>();
 
   const entry = (i: MatchableItem): CatalogueEntry => ({
     sku: i.sku, name: i.name,
@@ -159,6 +183,12 @@ export function buildMatchSources(
 
     push(byName, norm(i.name), e);
 
+    /* The product, and the channel it is listed in, kept apart. */
+    const d = digitsOf(i.sku);
+    if (d) push(byDigits, d, e);
+    const parts = parseSku(i.sku);
+    if (parts) channels.add(parts.family);
+
     const words = norm(i.name).split(' ');
     /* One and two words: the colour is sometimes one and sometimes two —
        "Pink Plain Cotton" against "Chocolate cocoa Plain Cotton" — and it
@@ -177,7 +207,7 @@ export function buildMatchSources(
     }
   }
 
-  return { bySku, byAlias, byCode, byName, byPrefix };
+  return { bySku, byAlias, byCode, byName, byPrefix, byDigits, channels };
 }
 
 const decided = (item: CatalogueEntry, how: MatchHow): MatchOutcome =>
@@ -206,6 +236,21 @@ export function matchShopifyLine(
   line: { sku?: unknown; title?: unknown; variantTitle?: unknown },
   src: MatchSources,
 ): MatchOutcome {
+  const outcome = decide(line, src);
+
+  /* Said once, where every path passes, so that noticing a new channel can
+     never change which item a line resolved to. */
+  const parts = parseSku(line.sku);
+  if (parts && !src.channels.has(parts.family)) {
+    outcome.unknownChannel = parts.family;
+  }
+  return outcome;
+}
+
+function decide(
+  line: { sku?: unknown; title?: unknown; variantTitle?: unknown },
+  src: MatchSources,
+): MatchOutcome {
   const sku = key(line.sku);
 
   if (sku) {
@@ -214,6 +259,28 @@ export function matchShopifyLine(
 
     const alias = src.byAlias.get(sku);
     if (alias) return decided(alias, 'alias');
+
+    /*
+     * The same product, listed in another channel.
+     *
+     * A SKU is `<CHANNEL>-<SIX DIGITS>`: the digits are the product and the
+     * prefix is only where it is sold. `WGS-100053` and `WLS-100053` are one
+     * scarf listed twice, so a line wearing a channel this catalogue does not
+     * stock still names a product it does -- which is what happens the first
+     * time an order arrives from a channel nobody has registered here yet.
+     *
+     * Below the exact SKU and the confirmed alias, because an item's own
+     * identifier and a decision somebody has already made both outrank an
+     * inference, however safe. Above the Item Code, which is retired.
+     */
+    const digits = digitsOf(sku);
+    const product = digits ? src.byDigits.get(digits) ?? [] : [];
+    if (product.length === 1) return decided(product[0], 'channel');
+    if (product.length > 1) {
+      /* One product code, two live items. Picking one would take stock off a
+         row somebody else is counting. */
+      return asking(product.map((c) => ({ sku: c.sku, name: c.name, by: 'code' as const })));
+    }
 
     const coded = src.byCode.get(sku) ?? [];
     if (coded.length === 1) return decided(coded[0], 'code');
