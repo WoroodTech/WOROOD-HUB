@@ -408,7 +408,7 @@ export interface ShopifySource {
   shopifyql(q: string): Promise<ShopifyQlResult>;
   orders(): Promise<any[]>;
   /** Prove the connection end to end: credentials, domain and scopes. */
-  ping(): Promise<{ shop: string; plan: string; scopes: string[] }>;
+  ping(): Promise<{ shop: string; domain: string; plan: string; scopes: string[] }>;
 }
 
 export class LiveShopifySource implements ShopifySource {
@@ -655,13 +655,18 @@ export class LiveShopifySource implements ShopifySource {
    * indistinguishable from "everything works, the shop had a quiet day" until
    * something asks Shopify who it thinks you are.
    */
-  async ping(): Promise<{ shop: string; plan: string; scopes: string[] }> {
+  async ping(): Promise<{ shop: string; domain: string; plan: string; scopes: string[] }> {
     const data = await this.graphql<any>(
       `{ shop { name myshopifyDomain plan { displayName } }
          currentAppInstallation { accessScopes { handle } } }`);
     if (!data?.shop) throw new Error('Shopify accepted the call but returned no shop');
     return {
+      /* For people: a name they recognise, with the domain in brackets. */
       shop: `${data.shop.name} (${data.shop.myshopifyDomain})`,
+      /* For code: the bare domain, which is the only part that can be
+         compared with configuration. Comparing `shop` against a configured
+         domain can never match -- it is a sentence, not an identifier. */
+      domain: String(data.shop.myshopifyDomain ?? ''),
       plan: data.shop.plan?.displayName ?? 'unknown',
       scopes: (data.currentAppInstallation?.accessScopes ?? []).map((s: any) => s.handle),
     };

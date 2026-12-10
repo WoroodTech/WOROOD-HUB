@@ -84,7 +84,10 @@ async function main() {
     /* LOCAL is always enabled; GLOBAL here is enabled by the variables at
        the top. The disabled case is reached by naming a store that is not
        configured at all. */
-    const { svc, writes } = build({ shop: 'global-test.myshopify.com', plan: 'Advanced', scopes: [] });
+    const { svc, writes } = build({
+      shop: 'Global Shop (global-test.myshopify.com)',
+      domain: 'global-test.myshopify.com', plan: 'Advanced', scopes: [],
+    });
     const msg = await threw(() => svc.connectStore('NOPE'));
     check('an unknown channel is refused', msg !== null);
     check('and nothing was written', writes.length === 0);
@@ -96,7 +99,8 @@ async function main() {
        connection is healthy, the plan is real, the scopes are real -- and
        the shop is the wrong one. */
     const { svc, writes } = build({
-      shop: 'local-test.myshopify.com', plan: 'Advanced', scopes: ['read_orders'],
+      shop: 'WOROOD (local-test.myshopify.com)',
+      domain: 'local-test.myshopify.com', plan: 'Advanced', scopes: ['read_orders'],
     });
     const msg = await threw(() => svc.connectStore('GLOBAL'));
     check('credentials pointing at the OTHER store are refused',
@@ -114,7 +118,8 @@ async function main() {
   section('matching credentials are accepted');
   {
     const { svc, writes } = build({
-      shop: 'global-test.myshopify.com', plan: 'Advanced',
+      shop: 'Global Shop (global-test.myshopify.com)',
+      domain: 'global-test.myshopify.com', plan: 'Advanced',
       scopes: ['read_orders', 'read_all_orders'],
     });
     /* The insert is the last thing and needs a database, so it is replaced.
@@ -125,7 +130,7 @@ async function main() {
       const { stores } = await import('../src/common/config');
       const store = (stores as any)[channel];
       const p = await this.client(channel).ping();
-      if (String(p.shop).toLowerCase() !== store.shopDomain.toLowerCase()) {
+      if (String(p.domain).toLowerCase() !== store.shopDomain.toLowerCase()) {
         throw new Error('mismatch');
       }
       reached = true;
@@ -135,6 +140,38 @@ async function main() {
     check('a matching domain is not refused', msg === null, msg ?? '');
     check('and the flow reaches the registration step', reached);
     check('settings were not fetched during a refusal path', writes.length === 0);
+  }
+
+  section('the stub matches what ping actually returns');
+  {
+    /* This suite passed while the check was broken, because the stub
+       returned a bare domain and the real `ping` returns "Name (domain)".
+       The comparison could therefore never match in production -- it would
+       have refused a correctly configured store.
+     *
+     * So the real method's shape is pinned here. A mock that drifts from
+       the thing it stands for tests nothing, and this is the second time
+       that has cost real time in this work. */
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const shopify = readFileSync(
+      join(__dirname, '..', 'src', 'modules', 'sales-dashboard', 'shopify',
+        'shopify.service.ts'), 'utf8');
+
+    check('ping returns a human string AND a bare domain',
+      /shop: `\$\{data\.shop\.name\} \(\$\{data\.shop\.myshopifyDomain\}\)`/.test(shopify)
+      && /domain: String\(data\.shop\.myshopifyDomain \?\? ''\)/.test(shopify));
+    check('the ShopifySource contract declares both',
+      /ping\(\): Promise<\{ shop: string; domain: string; plan: string; scopes: string\[\] \}>;/
+        .test(shopify),
+      'the interface is what a stub should be written against');
+
+    const sync = readFileSync(
+      join(__dirname, '..', 'src', 'modules', 'sales-dashboard', 'sync',
+        'sync.service.ts'), 'utf8');
+    check('connectStore compares ping.domain, not ping.shop',
+      /const claimed = String\(ping\.domain \?\? ''\)/.test(sync),
+      'ping.shop is a sentence; comparing it to a domain never matches');
   }
 
   section('the source says what the service actually does');
@@ -152,7 +189,7 @@ async function main() {
         < src.indexOf('INSERT INTO sd_shops'),
       'the proof has to come before the row');
     check('the domain comparison is case-insensitive and trimmed',
-      /String\(ping\.shop \?\? ''\)\.trim\(\)\.toLowerCase\(\)/.test(src)
+      /String\(ping\.domain \?\? ''\)\.trim\(\)\.toLowerCase\(\)/.test(src)
       && /store\.shopDomain\.trim\(\)\.toLowerCase\(\)/.test(src));
     check('the mismatch refusal comes before the insert',
       src.indexOf('belong to ${ping.shop}') < src.indexOf('INSERT INTO sd_shops'));

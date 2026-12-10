@@ -1649,7 +1649,13 @@ export class SyncService {
     /* Credentials, domain and scopes, in one call that returns no secret. */
     const ping = await this.client(channel).ping();
 
-    const claimed = String(ping.shop ?? '').trim().toLowerCase();
+    /* `ping.domain` -- the bare myshopifyDomain -- not `ping.shop`, which is
+       "Name (domain)" for people to read. Comparing that sentence against a
+       configured domain can never match, so the check would have refused
+       every store including a correct one. It was written against a stub
+       that returned a bare domain, which is exactly the shape the real
+       method does not return. */
+    const claimed = String(ping.domain ?? '').trim().toLowerCase();
     const configured = store.shopDomain.trim().toLowerCase();
     if (claimed && claimed !== configured) {
       throw new Error(
