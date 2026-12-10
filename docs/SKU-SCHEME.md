@@ -53,6 +53,19 @@ One `cat_items` row per six-digit code, carrying one stock balance, with each
 channel's SKU recorded against it. A channel SKU is a way of *naming* the
 product, not a separate thing to count.
 
+Those SKUs live in `cat_item_skus`, one row per string, and the invariant is:
+
+- the item's own `cat_items.sku` is its row marked `is_canonical`;
+- every other channel's string is a row on the **same** item, not canonical;
+- no row points at an item that has been merged away.
+
+So "which channels sell this product" is `SELECT sku_prefix FROM cat_item_skus
+WHERE item_id = …`, and the Creating New Item tab should write a row here for
+each channel rather than creating a second item. When a merge is reversed —
+the duplicate becomes the live row and the survivor becomes the duplicate —
+the SKU rows do not follow on their own; migration `0093` restates the
+invariant and is safe to repeat.
+
 Stock is not separated by channel at the item level. It is separated **by
 shelf** — `WH-02 / Local` and `WH-02 / Global`. A Global order draws from the
 Global shelf and may not spill; a Local order prefers the Local shelf and may.
