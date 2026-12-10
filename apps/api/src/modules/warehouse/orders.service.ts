@@ -521,9 +521,28 @@ export class WarehouseOrdersService {
      * resolved.
      */
 
+    /*
+     * What THIS order can actually draw on, which is not the same question
+     * for the two stores.
+     *
+     * A Global order is posted against the Global shelf and weighed against
+     * that shelf alone: `planWithdrawals` takes its strict branch and there
+     * is no fallback. Summing the whole selling warehouse therefore put a
+     * number on the screen that the posting would not honour -- Celeste
+     * Modal Scarf read 15 against a Global order with 10 on the Global shelf
+     * and 5 on Local, and the posting refuses at 11. Showing stock that
+     * cannot be sold is worse than showing none: it sends someone to pick
+     * pieces that are not theirs to pick.
+     *
+     * Local keeps the whole warehouse, and that is not an oversight. A
+     * national order prefers the Local shelf but may spill onto Global, so
+     * every piece in WH-02 genuinely is available to it. The two differ here
+     * because the allocation rules differ there.
+     */
     const onHand = new Map<string, number>();
     for (const b of balances) {
       if (b.warehouse !== SELLING_WAREHOUSE) continue;
+      if (channel === 'GLOBAL' && b.location !== GLOBAL_SHELF) continue;
       onHand.set(loose(b.item), (onHand.get(loose(b.item)) ?? 0) + b.balance);
     }
 

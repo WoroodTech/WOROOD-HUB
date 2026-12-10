@@ -335,6 +335,14 @@ async function main() {
     check('the patch dedupe is keyed by store as well as reference',
       /\$\{o\.store \?\? 'LOCAL'\}:\$\{o\.reference/.test(orders),
       'the same number in two stores is two orders, both allowed on one patch');
+    check('a Global lookup counts only the Global shelf',
+      /if \(channel === 'GLOBAL' && b\.location !== GLOBAL_SHELF\) continue;/
+        .test(orders),
+      'summing all of WH-02 shows a Global order stock it cannot draw on');
+    check('a Local lookup still counts the whole selling warehouse',
+      !/if \(b\.location !== GLOBAL_SHELF\) continue;/.test(orders),
+      'Local may spill onto Global, so every piece in WH-02 is available to it');
+
     check('the duplicate guard matches the column the order was posted in',
       /const column = dto\.globalOrder \? 'global_order' : 'national_order';/
         .test(writerSrc),
