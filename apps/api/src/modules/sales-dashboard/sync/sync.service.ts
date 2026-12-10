@@ -490,7 +490,11 @@ export class SyncService {
       return this.upsertOrders(orders, channel);
     }
 
-    const shop = await this.shops.get();
+    /* THIS store's row. Unscoped, a Global backfill claimed Local's bulk
+       lock and wrote every order it imported under Local's shop_id -- the
+       exact corruption the per-store work exists to prevent, and invisible
+       afterwards because the rows look like ordinary Local orders. */
+    const shop = await this.shops.get(channel);
 
     /* One import at a time, decided by the database.
     
@@ -725,7 +729,13 @@ export class SyncService {
     const sh = data?.shop;
     if (!sh) throw new Error('Shopify returned no shop record');
 
-    const shop = await this.shops.get();
+    /* The store whose settings were just read, not "the" store.
+     *
+     * Unscoped this was the worst write in the module: it fetched GLOBAL's
+     * record from Shopify and then stamped it onto LOCAL's row -- name,
+     * currency, timezone AND myshopify_domain -- which would have pointed
+     * the Local shop at the Global domain and left nothing saying so. */
+    const shop = await this.shops.get(channel);
     await query(
       `UPDATE sd_shops
           SET name = $2, currency_code = $3, iana_timezone = $4, plan_name = $5,
@@ -930,8 +940,9 @@ export class SyncService {
   startLongJob(
     resource: string, label: string, job: () => Promise<number>,
     opts: { ownClaim?: boolean } = {},
+    channel: Channel = 'LOCAL',
   ) {
-    return this.startDetached(resource, label, job, opts);
+    return this.startDetached(resource, label, job, opts, channel);
   }
 
   get sourceKind() { return this.shopify.source.kind; }
@@ -1253,8 +1264,12 @@ export class SyncService {
   private async startDetached(
     resource: string, label: string, job: () => Promise<number>,
     opts: { ownClaim?: boolean } = {},
+    channel: Channel = 'LOCAL',
   ): Promise<{ started: boolean; resource: string; message: string }> {
-    const shop = await this.shops.get();
+    /* The running-lock is per store. Against Local's row, a Global import
+       would be refused because LOCAL's backfill was running, and would
+       write its own outcome over Local's. */
+    const shop = await this.shops.get(channel);
 
     /* Refuse a second copy. Two concurrent bulk exports of the same data
        achieve nothing except spending the rate-limit budget twice, and the
@@ -1645,11 +1660,15 @@ export class SyncService {
         + `store's orders under this one.`);
     }
 
-    /* Shopify's own record of the shop, rather than anything typed here.
-       Currency and timezone are not decoration: timezone decides how every
-       day is bucketed and currency labels every money figure. */
-    const settings = await this.syncShopSettings(channel).catch(() => null);
-
+    /* The row first, then Shopify's own record of the shop written into it.
+     *
+     * This order is forced, and worth stating. `syncShopSettings` resolves
+     * the store's OWN row before updating it -- it has to, or it would
+     * stamp one store's settings onto the other's -- so it cannot run
+     * before the row exists. The insert therefore lands with the column
+     * defaults and `syncShopSettings` corrects them a moment later, which
+     * is harmless on a store that has no data yet and is the only ordering
+     * that reuses the existing method rather than copying it. */
     const row = await one<any>(
       `INSERT INTO sd_shops (myshopify_domain, name, api_version,
                              cost_restore_rate, channel, is_active,
@@ -1664,22 +1683,32 @@ export class SyncService {
               currency_code = COALESCE(EXCLUDED.currency_code, sd_shops.currency_code),
               iana_timezone = COALESCE(EXCLUDED.iana_timezone, sd_shops.iana_timezone)
        RETURNING *`,
-      [store.shopDomain, settings?.name ?? store.shopDomain, store.apiVersion,
-       store.costRestoreRate, channel,
-       settings?.currency ?? null, settings?.timezone ?? null]);
+      [store.shopDomain, store.shopDomain, store.apiVersion,
+       store.costRestoreRate, channel, null, null]);
+
+    /* Now the real name, currency, timezone and plan, from Shopify. Not
+       fatal if it fails: the row exists and is right about which store it
+       is, and connect is re-runnable. */
+    const settings = await this.syncShopSettings(channel).catch((e: any) => {
+      this.log.warn(
+        `${channel} registered, but its settings could not be read: `
+        + `${e?.message ?? e}. Re-run connect, or the nightly sync will.`);
+      return null;
+    });
+    const fresh = (await this.shops.byChannel(channel)) ?? row;
 
     this.log.log(
       `${channel} connected: ${store.shopDomain} (${ping.plan}), `
-      + `shop_id=${row.id}, scopes=${ping.scopes.join(',')}`);
+      + `shop_id=${fresh.id}, scopes=${ping.scopes.join(',')}`);
 
     return {
       channel,
-      shopId: row.id,
-      shopDomain: row.myshopify_domain,
-      name: row.name,
+      shopId: fresh.id,
+      shopDomain: fresh.myshopify_domain,
+      name: settings?.name ?? fresh.name,
       plan: ping.plan,
-      currency: row.currency_code,
-      timezone: row.iana_timezone,
+      currency: settings?.currency ?? fresh.currency_code,
+      timezone: settings?.timezone ?? fresh.iana_timezone,
       /* Said out loud: read_all_orders is the one whose absence silently
          truncates a backfill to sixty days. */
       scopes: ping.scopes,
@@ -1746,7 +1775,7 @@ export class SyncController {
        startDetached -- claiming it here as well makes the job refuse itself. */
     const channel = asChannel(body?.store);
     return this.sync.startLongJob('orders_backfill', 'Order backfill',
-      () => this.sync.backfill(body?.since, channel), { ownClaim: true });
+      () => this.sync.backfill(body?.since, channel), { ownClaim: true }, channel);
   }
 
   /** Register the webhook subscriptions with Shopify. Needs a public HTTPS
