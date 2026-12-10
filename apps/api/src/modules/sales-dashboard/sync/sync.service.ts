@@ -524,8 +524,25 @@ export class SyncService {
         'A backfill is already running for this shop. Wait for it to finish, or retry in half an hour if the one holding it has died.');
     }
 
+    /* Recording a failure is the other half of taking the claim.
+     *
+     * The claim is held by a row saying RUNNING, and only this releases it.
+     * It used to be written in the catch around the streaming, which left
+     * everything between the claim and that try -- choosing the operation,
+     * and starting the export -- able to throw while the row still said
+     * RUNNING. Shopify refusing `bulkOperationRunQuery` does exactly that,
+     * and the store was then locked out of importing for the full thirty
+     * minutes of the stale-claim escape, with a status that claimed an import
+     * was in progress when none was. */
+    const markFailed = async (e: any) => {
+      await query(
+        `UPDATE sd_sync_state SET status = 'ERROR', error = $2, last_run_at = now()
+          WHERE shop_id = $1 AND resource = 'orders_backfill'`,
+        [shop.id, String(e?.message ?? e).slice(0, 500)]);
+    };
+
     /* Where the last attempt got to, if it was interrupted.
-    
+
        Resuming matters because an import is minutes of streaming and tens of
        thousands of writes; beginning again from the first order after a deploy
        restarted the process is an expensive way to arrive at the same place.
@@ -538,22 +555,27 @@ export class SyncService {
     let operationId: string;
     let skipLines = 0;
 
-    if (resumable && await this.backfills.stillAvailable(prior.operationId, channel)) {
-      operationId = prior.operationId;
-      skipLines = Number(prior.linesProcessed ?? 0);
-      this.log.warn(
-        `resuming interrupted backfill ${operationId} after ${skipLines} line(s)`);
-    } else {
-      if (resumable) {
-        /* The operation is gone -- results expire, and a newer operation
-           replaces an older one. There is nothing to resume from, so say so
-           rather than silently starting over as if this were a fresh import. */
+    try {
+      if (resumable && await this.backfills.stillAvailable(prior.operationId, channel)) {
+        operationId = prior.operationId;
+        skipLines = Number(prior.linesProcessed ?? 0);
         this.log.warn(
-          `cannot resume backfill ${prior.operationId}: the export is no longer available. Starting a new one.`);
+          `resuming interrupted backfill ${operationId} after ${skipLines} line(s)`);
+      } else {
+        if (resumable) {
+          /* The operation is gone -- results expire, and a newer operation
+             replaces an older one. There is nothing to resume from, so say so
+             rather than silently starting over as if this were a fresh import. */
+          this.log.warn(
+            `cannot resume backfill ${prior.operationId}: the export is no longer available. Starting a new one.`);
+        }
+        const started = await this.backfills.start(since, channel);
+        if (started.note) this.log.warn(started.note);
+        operationId = started.operationId;
       }
-      const started = await this.backfills.start(since, channel);
-      if (started.note) this.log.warn(started.note);
-      operationId = started.operationId;
+    } catch (e: any) {
+      await markFailed(e);
+      throw e;
     }
 
     const saveProgress = async (p: any) => {
@@ -602,10 +624,7 @@ export class SyncService {
     } catch (e: any) {
       /* The progress column is deliberately left alone: it is what the next
          attempt resumes from. Only the status and the message change. */
-      await query(
-        `UPDATE sd_sync_state SET status = 'ERROR', error = $2, last_run_at = now()
-          WHERE shop_id = $1 AND resource = 'orders_backfill'`,
-        [shop.id, String(e?.message ?? e).slice(0, 500)]);
+      await markFailed(e);
       throw e;
     }
   }
