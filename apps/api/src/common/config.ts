@@ -296,3 +296,116 @@ if (config.shopify.tokenStrategy === 'client_credentials'
     'Set them in the environment, or set SHOPIFY_TOKEN_STRATEGY=offline to run ' +
     'the portal without the sales module talking to Shopify.');
 }
+
+/* -------------------------------------------------------------------------- */
+/*  The stores, as configuration rather than as one implied store.            */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Which store, said once.
+ *
+ * `config.shopify` above is unchanged and still describes the Local store --
+ * every existing caller keeps reading it and keeps getting what it got. What
+ * is added here is the ability to *name* a store, so that the parts of the
+ * module that talk to Shopify can be handed one instead of assuming the only
+ * one that existed when they were written.
+ */
+export type Channel = 'LOCAL' | 'GLOBAL';
+
+export interface StoreConfig {
+  channel: Channel;
+  shopDomain: string;
+  apiVersion: string;
+  clientId: string;
+  clientSecret: string;
+  previousClientSecret: string;
+  tokenStrategy: string;
+  offlineAccessToken: string;
+  costRestoreRate: number;
+  webhookBaseUrl: string;
+  /** False means "configured but not in use". See the note on GLOBAL below. */
+  enabled: boolean;
+}
+
+/**
+ * Global is off until somebody turns it on, deliberately.
+ *
+ * Not a placeholder and not a guess: there is no Global Shopify app installed
+ * yet, no credentials for one, and no shop row. `enabled: false` is the state
+ * that says so honestly, and the registry refuses to build a client for a
+ * store in that state rather than constructing one that would fail on its
+ * first call with a 401 nobody could trace back to here.
+ *
+ * It takes BOTH the flag and a domain. A flag alone would let a deployment
+ * that merely forgot to set the domain present itself as a working second
+ * store, which is the failure this whole phase exists to prevent.
+ */
+const globalDomain = process.env.SHOPIFY_GLOBAL_SHOP_DOMAIN || '';
+const globalEnabled =
+  process.env.SHOPIFY_GLOBAL_ENABLED === 'true' && globalDomain !== '';
+
+export const stores: Record<Channel, StoreConfig> = {
+  /* Read from the existing block, not copied from it. If the Local store's
+     configuration changes, this changes with it and cannot drift. */
+  LOCAL: {
+    channel: 'LOCAL',
+    shopDomain: config.shopify.shopDomain,
+    apiVersion: config.shopify.apiVersion,
+    clientId: config.shopify.clientId,
+    clientSecret: config.shopify.clientSecret,
+    previousClientSecret: config.shopify.previousClientSecret,
+    tokenStrategy: config.shopify.tokenStrategy,
+    offlineAccessToken: config.shopify.offlineAccessToken,
+    costRestoreRate: config.shopify.costRestoreRate,
+    webhookBaseUrl: config.shopify.webhookBaseUrl,
+    enabled: true,
+  },
+
+  /* The same shape, read from its own variables. Same authentication, same
+     client, same retry and rate-limit machinery -- a second set of values,
+     not a second implementation. Defaults are empty strings rather than the
+     Local values, because a Global store silently falling back to Local
+     credentials would talk to the Local shop while believing it was Global,
+     and would write what it found under the Global shop_id. */
+  GLOBAL: {
+    channel: 'GLOBAL',
+    shopDomain: globalDomain,
+    apiVersion: process.env.SHOPIFY_GLOBAL_API_VERSION || config.shopify.apiVersion,
+    clientId: process.env.SHOPIFY_GLOBAL_CLIENT_ID || '',
+    clientSecret: process.env.SHOPIFY_GLOBAL_CLIENT_SECRET || '',
+    previousClientSecret: process.env.SHOPIFY_GLOBAL_PREVIOUS_CLIENT_SECRET || '',
+    tokenStrategy: process.env.SHOPIFY_GLOBAL_TOKEN_STRATEGY || config.shopify.tokenStrategy,
+    offlineAccessToken: process.env.SHOPIFY_GLOBAL_OFFLINE_TOKEN || '',
+    costRestoreRate: parseInt(
+      process.env.SHOPIFY_GLOBAL_COST_RESTORE_RATE
+      || String(config.shopify.costRestoreRate), 10),
+    webhookBaseUrl: process.env.SHOPIFY_GLOBAL_WEBHOOK_BASE_URL
+      || config.shopify.webhookBaseUrl,
+    enabled: globalEnabled,
+  },
+};
+
+/**
+ * Enabled means usable, or the service does not start.
+ *
+ * The same reasoning as the Local check above, applied to the store that is
+ * easier to get wrong because nobody has configured it before. A deployment
+ * that turns Global on without giving it credentials would otherwise start,
+ * accept Global orders, and fail to allocate any of them -- on a shelf whose
+ * stock is the thing this phase is meant to keep honest.
+ */
+if (stores.GLOBAL.enabled
+    && stores.GLOBAL.tokenStrategy === 'client_credentials'
+    && (!stores.GLOBAL.clientId || !stores.GLOBAL.clientSecret)) {
+  throw new Error(
+    'SHOPIFY_GLOBAL_ENABLED is true, so SHOPIFY_GLOBAL_CLIENT_ID and '
+    + 'SHOPIFY_GLOBAL_CLIENT_SECRET are required. Unset SHOPIFY_GLOBAL_ENABLED '
+    + 'to run with the Local store alone.');
+}
+
+if (stores.GLOBAL.enabled
+    && stores.GLOBAL.shopDomain === stores.LOCAL.shopDomain) {
+  throw new Error(
+    'SHOPIFY_GLOBAL_SHOP_DOMAIN is the same as the Local store\'s domain. '
+    + 'Both channels would read and write the same shop under two shop_ids.');
+}

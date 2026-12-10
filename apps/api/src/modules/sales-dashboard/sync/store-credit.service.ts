@@ -165,7 +165,7 @@ export class StoreCreditService {
        -- DO NOTHING meant a row written by an earlier, wronger version stayed
        -- wrong forever: the rows most needing a fix were the ones a re-sync
        -- would skip.
-       ON CONFLICT (shopify_gid) DO UPDATE SET
+       ON CONFLICT (shop_id, shopify_gid) DO UPDATE SET
          amount = EXCLUDED.amount,
          balance_after = EXCLUDED.balance_after,
          event = EXCLUDED.event,

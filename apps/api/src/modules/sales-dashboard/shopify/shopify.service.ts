@@ -12,9 +12,9 @@
  * The interface stays. It is what lets `ShopifyHealthTracker` sit in front of
  * every call, and what a sandbox store or a replay for tests would slot into.
  */
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import Redis from 'ioredis';
-import { config } from '../../../common/config';
+import { config, stores, StoreConfig, Channel } from '../../../common/config';
 
 /* ------------------------------------------------------------- redis -- */
 
@@ -95,8 +95,22 @@ export interface TokenStatus {
 @Injectable()
 export class TokenManager {
   private readonly log = new Logger('TokenManager');
-  private readonly cacheKey = `sales:shopify:token:${config.shopify.shopDomain}`;
-  private readonly lockKey = `${this.cacheKey}:lock`;
+
+  /**
+   * Which store these credentials are for.
+   *
+   * Defaulted rather than required, and `@Optional()` so Nest leaves it alone:
+   * the container keeps constructing exactly the Local manager it always did,
+   * and the registry constructs the others by hand. The alternative -- a
+   * second manager class for the second store -- would have been two copies
+   * of a token refresh whose failure is the quietest in the module.
+   */
+  constructor(@Optional() readonly store: StoreConfig = stores.LOCAL) {}
+
+  /* Keyed by domain, which it always was. Two stores therefore cache and lock
+     separately without anything further being done about it. */
+  private get cacheKey() { return `sales:shopify:token:${this.store.shopDomain}`; }
+  private get lockKey() { return `${this.cacheKey}:lock`; }
 
   /**
    * The client-credentials token expires after 24 hours (expires_in 86399) and
@@ -106,7 +120,7 @@ export class TokenManager {
    * at the same time tomorrow.
    */
   async getToken(): Promise<string> {
-    if (config.shopify.tokenStrategy === 'offline') return config.shopify.offlineAccessToken;
+    if (this.store.tokenStrategy === 'offline') return this.store.offlineAccessToken;
 
     const cached = await withRedis('The Shopify token cache', () => redis().get(this.cacheKey));
     if (cached) return JSON.parse(cached).token;
@@ -124,14 +138,14 @@ export class TokenManager {
     }
     try {
       const res = await fetch(
-        `https://${config.shopify.shopDomain}/admin/oauth/access_token`,
+        `https://${this.store.shopDomain}/admin/oauth/access_token`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({
             grant_type: 'client_credentials',
-            client_id: config.shopify.clientId,
-            client_secret: config.shopify.clientSecret,
+            client_id: this.store.clientId,
+            client_secret: this.store.clientSecret,
           }),
         },
       );
@@ -158,7 +172,7 @@ export class TokenManager {
     const cached = await redis().get(this.cacheKey);
     const parsed = cached ? JSON.parse(cached) : null;
     return {
-      source: config.shopify.tokenStrategy,
+      source: this.store.tokenStrategy,
       expiresAt: parsed?.expiresAt ?? null,
       refreshedAt: parsed?.refreshedAt ?? null,
     };
@@ -183,8 +197,16 @@ export interface GovernorStatus {
  */
 @Injectable()
 export class CostGovernor {
-  private readonly key = 'sales:shopify:bucket';
   private readonly log = new Logger('CostGovernor');
+
+  /** As above: Local by default, named by the registry for anything else. */
+  constructor(@Optional() readonly store: StoreConfig = stores.LOCAL) {}
+
+  /* One bucket per store, because Shopify meters per store. A single shared
+     bucket would have made each store's spending count against the other's
+     budget -- two stores behaving perfectly and still throttling each other,
+     with a rate limit neither of them had actually reached. */
+  private get key() { return `sales:shopify:bucket:${this.store.shopDomain}`; }
 
   private static readonly REFILL_AND_TAKE = `
     local now = tonumber(ARGV[1])
@@ -203,7 +225,7 @@ export class CostGovernor {
   /** Waits rather than firing and being rejected. Shopify's own guidance is to
    *  compute (needed - available) / restoreRate from throttleStatus. */
   async acquire(estimatedCost = 10): Promise<void> {
-    const rate = config.shopify.costRestoreRate;
+    const rate = this.store.costRestoreRate;
     const provisionalCap = rate * 10;
 
     let avail: number;
@@ -280,7 +302,7 @@ export class CostGovernor {
       throttled += parseInt((await redis().get(k)) || '0', 10);
     }
     return {
-      restoreRate: config.shopify.costRestoreRate,
+      restoreRate: this.store.costRestoreRate,
       available: h.avail ? Math.round(parseFloat(h.avail)) : null,
       // Null until measured: publishing an assumed capacity would be a lie.
       maximum: h.measured === '1' && h.cap ? Math.round(parseFloat(h.cap)) : null,
@@ -397,10 +419,20 @@ export class LiveShopifySource implements ShopifySource {
     private tokens: TokenManager,
     private governor: CostGovernor,
     private health: ShopifyHealthTracker,
+    /* The store this source talks to. Taken from the token manager rather
+       than passed separately, so a source and its credentials cannot be
+       wired to two different shops.
+
+       Falls back to Local when the manager does not carry one. That is not
+       defensive padding: the throttle suite builds this with a hand-written
+       stub standing in for the token manager, which is the right way to test
+       backoff without a Shopify account, and reading `.store` off it would
+       crash on a line that has nothing to do with what is under test. */
+    readonly store: StoreConfig = tokens?.store ?? stores.LOCAL,
   ) {}
 
   async graphql<T = any>(q: string, variables: Record<string, unknown> = {}): Promise<T> {
-    const url = `https://${config.shopify.shopDomain}/admin/api/${config.shopify.apiVersion}/graphql.json`;
+    const url = `https://${this.store.shopDomain}/admin/api/${this.store.apiVersion}/graphql.json`;
     let refreshedOnce = false;
 
     /* Six attempts, not five. With the floored backoff above that is roughly a
@@ -645,5 +677,89 @@ export class ShopifyService {
     readonly health: ShopifyHealthTracker,
   ) {
     this.source = new LiveShopifySource(tokens, governor, health);
+  }
+
+  /** Which store this service talks to. Local, always: see ShopifyRegistry. */
+  get store(): StoreConfig { return this.tokens.store; }
+}
+
+/* ----------------------------------------------------------- registry -- */
+
+/**
+ * One Shopify client per store, built from the same parts.
+ *
+ * `ShopifyService` is the Local client and stays exactly what it was -- a
+ * Nest singleton, injected by the thirty-odd callers that have always had
+ * it. This sits beside it and answers the question those callers never had
+ * to ask: *which* store. Everything it returns is assembled from the same
+ * `TokenManager`, `CostGovernor`, `ShopifyHealthTracker` and
+ * `LiveShopifySource` the Local client uses, pointed at a different
+ * `StoreConfig`. There is no second integration, and a fix to retries or to
+ * the cost governor reaches both stores because there is only one of each.
+ *
+ * Isolation is a property of the parts rather than a rule to remember:
+ * credentials come from the store's own variables, the token cache and the
+ * cost bucket are keyed by domain, and the health tracker is per instance,
+ * so a Global outage degrades Global and leaves Local reporting healthy.
+ */
+@Injectable()
+export class ShopifyRegistry {
+  private readonly log = new Logger('ShopifyRegistry');
+  private readonly clients = new Map<Channel, ShopifySource>();
+  private readonly health = new Map<Channel, ShopifyHealthTracker>();
+
+  /* The Local client is the one Nest already built. Taking it rather than
+     constructing another keeps a single token refresh, a single health
+     record and a single cost bucket for the store that is live today --
+     which is what "preserve existing behaviour" has to mean here. */
+  constructor(private readonly local: ShopifyService) {
+    this.clients.set('LOCAL', local.source);
+    this.health.set('LOCAL', local.health);
+  }
+
+  /**
+   * The client for a channel.
+   *
+   * Throws for a store that is configured off. That is deliberate and it is
+   * the whole value of the method: a caller that reaches here for a store
+   * nobody has installed gets a sentence naming the variable to set, rather
+   * than a client that would fail on its first call with a 401 and send
+   * somebody looking at Shopify's status page.
+   */
+  for(channel: Channel): ShopifySource {
+    const found = this.clients.get(channel);
+    if (found) return found;
+
+    const store = stores[channel];
+    if (!store?.enabled) {
+      throw new Error(
+        `The ${channel} Shopify store is not enabled, so there is no client `
+        + `for it. Set SHOPIFY_${channel}_ENABLED and its credentials to turn `
+        + `it on. Nothing was sent.`);
+    }
+
+    const health = new ShopifyHealthTracker();
+    const built = new LiveShopifySource(
+      new TokenManager(store), new CostGovernor(store), health, store);
+    this.clients.set(channel, built);
+    this.health.set(channel, health);
+    this.log.log(`built the ${channel} Shopify client for ${store.shopDomain}`);
+    return built;
+  }
+
+  /** Whether a store can be talked to at all, for callers that would rather
+   *  skip it than fail. */
+  enabled(channel: Channel): boolean {
+    return channel === 'LOCAL' || !!stores[channel]?.enabled;
+  }
+
+  /** The channels that are actually usable, in a stable order. */
+  active(): Channel[] {
+    return (['LOCAL', 'GLOBAL'] as Channel[]).filter((c) => this.enabled(c));
+  }
+
+  /** Health per store, so one store's outage reads as one store's outage. */
+  healthOf(channel: Channel): ShopifyHealthTracker | undefined {
+    return this.health.get(channel);
   }
 }

@@ -15,8 +15,7 @@ import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundEx
 import { one, query } from '../../../common/db';
 import { Principal, can } from '../../../common/auth';
 import { AuditService } from '../../../core/core.module';
-import { ShopifyService } from '../shopify/shopify.service';
-import { ShopContext } from '../analytics/snapshot.service';
+import { ShopifyRegistry, ShopifySource } from '../shopify/shopify.service';
 
 /** Who may write on an order. */
 export const NOTE_WRITE = 'sales.order.note.write';
@@ -43,11 +42,39 @@ export const NOTE_WRITE = 'sales.order.note.write';
 export class OrderNotesService {
   private readonly log = new Logger('OrderNotes');
 
+  /* No ShopifyService and no ShopContext any more. Both were here to answer
+     "which client" with the only client there was; the registry answers it
+     from the order instead, and an injected Local client left in place would
+     be a standing invitation to publish through the wrong shop. */
   constructor(
-    private readonly shopify: ShopifyService,
     private readonly audit: AuditService,
-    private readonly shops: ShopContext,
+    private readonly registry: ShopifyRegistry,
   ) {}
+
+  /**
+   * The Shopify client that owns an order.
+   *
+   * This replaces a refusal. While one store existed there was nothing to
+   * route to, so an order from elsewhere could only be turned away; the
+   * registry is what makes routing possible, and routing is what was always
+   * meant. The order's own `shop_id` decides -- not configuration, and not
+   * which client happens to be injected here.
+   *
+   * Null rather than an exception when the store is not connected, because
+   * the caller records that on the order where somebody will see it. A store
+   * that exists in the database but is switched off is a normal state during
+   * a rollout, not an error in the code.
+   */
+  private async clientFor(shopId: string): Promise<ShopifySource | null> {
+    const shop = await one<any>(
+      `SELECT channel, is_active FROM sd_shops WHERE id = $1`, [shopId]);
+    if (!shop?.is_active) return null;
+    try {
+      return this.registry.for(shop.channel);
+    } catch {
+      return null;
+    }
+  }
 
   /** The notes on an order, newest last. */
   async list(p: Principal, orderId: string) {
@@ -201,50 +228,36 @@ export class OrderNotesService {
     if (!order?.shopify_gid) return;
 
     /*
-     * The client this service holds belongs to one store.
+     * Published through the client that owns the order.
      *
-     * An order from another store sent through it is not a near miss. The
-     * token authenticates against a different shop, so `orderUpdate` either
-     * refuses -- with a message about access that reads exactly like the
-     * missing-scope error handled below, and would send somebody to the
-     * Partner dashboard for a problem that is not there -- or, worse, the
-     * gid resolves to something in *this* store and the note lands on an
-     * order nobody was writing about.
+     * An order from another store sent through the wrong client is not a
+     * near miss. The token authenticates against a different shop, so
+     * `orderUpdate` either refuses -- with a message about access that reads
+     * exactly like the missing-scope error handled below, and would send
+     * somebody to the Partner dashboard for a problem that is not there --
+     * or, worse, the gid resolves to something in *that* store and the note
+     * lands on an order nobody was writing about.
      *
-     * Checked before Shopify is called, not after. Recorded on the order
-     * the same way a failure is, so it is visible beside the notes rather
-     * than only in the log.
+     * So the order's own shop decides which client is used. This was a
+     * refusal until the registry existed, which was correct only while
+     * there was one client and nothing to route to.
      *
-     * ---------------------------------------------------------------------
-     * TEMPORARY. **Refusing is not the intended multi-store behaviour** and
-     * must not survive the store registry.
-     *
-     * The right answer is to route: resolve the order's own store, take
-     * that store's Shopify client from the registry, and publish through
-     * it. Refusing is only correct while exactly one client exists and
-     * there is nothing to route to -- which is today, and is why this
-     * branch is currently unreachable.
-     *
-     * FOLLOW-UP (registry phase): replace this block with
-     *   `const client = await this.registry.for(order.shop_id);`
-     * and publish through `client`, deleting the refusal and the error text
-     * it writes. The scoping on `retryFailed` below becomes a grouping by
-     * `shop_id` rather than a filter on one.
-     * ---------------------------------------------------------------------
-     *
-     * `local()` reads the configured store and does not create it. If there
-     * is no row at all the comparison fails too, and failing is the right
-     * way round: publishing to Shopify is not something to do on a guess.
+     * A store that cannot be reached -- switched off, or configured off --
+     * still stops here rather than falling back to the injected client.
+     * Falling back is precisely the bug: it would publish this store's text
+     * against another store's order id. Recorded on the order the same way a
+     * failure is, so it is visible beside the notes rather than only in the
+     * log.
      */
-    const shop = await this.shops.local();
-    if (order.shop_id !== shop?.id) {
+    const client = await this.clientFor(order.shop_id);
+    if (!client) {
       await query(
         `UPDATE sd_orders SET notes_publish_error = $2 WHERE id = $1`,
         [orderId,
-         'This order belongs to another store, and its notes cannot be '
-         + 'published through this one. Nothing was sent.']);
+         'The store this order belongs to is not connected, so its notes '
+         + 'could not be published. Nothing was sent.']);
       this.log.warn(
-        `not publishing notes for order ${orderId}: it belongs to another store`);
+        `not publishing notes for order ${orderId}: its store is not connected`);
       return;
     }
 
@@ -262,7 +275,7 @@ export class OrderNotesService {
     try {
       /* Read first. The merchant's own note is not ours to replace, and an
          order's note can have changed in the Admin since we last wrote. */
-      const current = await this.shopify.source.graphql<any>(
+      const current = await client.graphql<any>(
         `query($id: ID!) { order(id: $id) { id note } }`,
         { id: order.shopify_gid });
 
@@ -285,7 +298,7 @@ export class OrderNotesService {
         return;
       }
 
-      const res = await this.shopify.source.graphql<any>(
+      const res = await client.graphql<any>(
         `mutation($input: OrderInput!) {
            orderUpdate(input: $input) {
              order { id note }
@@ -340,16 +353,24 @@ export class OrderNotesService {
     if (!can(p, 'sales.sync.manage')) {
       throw new ForbiddenException('You cannot republish order notes.');
     }
-    /* One store's stuck notes, not every store's. The sweep exists because a
-       batch of failures usually has one cause; a batch drawn from two stores
-       would not, and the hundred-row ceiling would quietly spend itself on
-       orders this client cannot publish anyway. */
-    const shop = await this.shops.local();
-    const stuck = shop ? await query<any>(
-      `SELECT id FROM sd_orders
-        WHERE shop_id = $1
-          AND notes_publish_error IS NOT NULL AND deleted_at IS NULL
-        LIMIT 100`, [shop.id]) : [];
+    /* Every connected store's stuck notes, a fair share each.
+       Not one store's: the filter was there because one client could only
+       publish its own orders, and with the registry each order goes to its
+       own client. Shared out rather than taken in order, because a store
+       with a thousand stuck notes would otherwise spend the whole ceiling
+       and the other store's would never be retried at all. */
+    const active = await query<{ id: string }>(
+      `SELECT id FROM sd_shops WHERE is_active ORDER BY channel`);
+    const share = active.length ? Math.max(1, Math.floor(100 / active.length)) : 0;
+
+    const stuck: any[] = [];
+    for (const shop of active) {
+      stuck.push(...await query<any>(
+        `SELECT id FROM sd_orders
+          WHERE shop_id = $1
+            AND notes_publish_error IS NOT NULL AND deleted_at IS NULL
+          LIMIT $2`, [shop.id, share]));
+    }
     for (const o of stuck) await this.publish(o.id);
     return { attempted: stuck.length };
   }
