@@ -147,8 +147,14 @@ export class AbandonedCheckoutService {
        account, which is exactly the row customer care most wants. The contact
        columns are denormalised for that reason rather than read through the
        join. */
+    /* Scoped to the shop whose checkout this is. A Shopify gid is unique in
+       practice, which is not the same as the mirror promising it: the row is
+       owned by a store, so the lookup says which. */
     const customer = c.customer?.id
-      ? await one(`SELECT id FROM sd_customers WHERE shopify_gid = $1`, [c.customer.id])
+      ? await one(
+          `SELECT id FROM sd_customers
+            WHERE shopify_gid = $1 AND shop_id = $2`,
+          [c.customer.id, shop.id])
       : null;
 
     await query(

@@ -43,10 +43,8 @@ export class ShopContext {
   /** One row per connected store. Created on first use so the module works on a
    *  fresh database; the seeder upserts on the same unique key. */
   async get(): Promise<Shop> {
-    if (this.cached) return this.cached;
-    const existing = await one<Shop>(
-      `SELECT * FROM sd_shops WHERE myshopify_domain = $1`, [config.shopify.shopDomain]);
-    if (existing) return (this.cached = existing);
+    const existing = await this.local();
+    if (existing) return existing;
 
     const created = await one<Shop>(
       `INSERT INTO sd_shops (myshopify_domain, name, iana_timezone, currency_code,
@@ -58,6 +56,37 @@ export class ShopContext {
        config.shopify.costRestoreRate],
     );
     return (this.cached = created);
+  }
+
+  /**
+   * The Local store, asked for by name.
+   *
+   * Today this is the same row `get()` returns, and that is exactly why it
+   * exists. `get()` means "the store this process was configured with" --
+   * fine while there is one. A handful of callers do not mean that: Finance's
+   * settlement export covers the Local store and would be wrong, not merely
+   * broader, if it ever picked up another one.
+   *
+   * Writing those call sites as `local()` now costs nothing and makes the
+   * difference reviewable. When a second store arrives, the places that meant
+   * *Local* are already saying so, and the places that meant *the current
+   * store* are the ones left calling `get()` -- which is the list that has to
+   * be worked through rather than a list somebody has to reconstruct.
+   *
+   * It reads; it does not create. `get()` creates because a sync or a webhook
+   * arriving on an empty database has to have somewhere to put what it was
+   * handed. The callers here are the opposite case -- Finance's export preview
+   * is a read, and a read that writes a row as a side effect of being looked at
+   * is wrong however unlikely the path is. On a database with no shop row there
+   * is nothing to export, nothing to comment on and nothing to publish, so
+   * `null` is the honest answer and each caller below turns it into the empty
+   * result rather than into a new row.
+   */
+  async local(): Promise<Shop | null> {
+    if (this.cached) return this.cached;
+    const existing = await one<Shop>(
+      `SELECT * FROM sd_shops WHERE myshopify_domain = $1`, [config.shopify.shopDomain]);
+    return existing ? (this.cached = existing) : null;
   }
 }
 

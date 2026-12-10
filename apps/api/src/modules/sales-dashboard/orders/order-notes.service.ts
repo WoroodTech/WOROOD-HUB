@@ -16,6 +16,7 @@ import { one, query } from '../../../common/db';
 import { Principal, can } from '../../../common/auth';
 import { AuditService } from '../../../core/core.module';
 import { ShopifyService } from '../shopify/shopify.service';
+import { ShopContext } from '../analytics/snapshot.service';
 
 /** Who may write on an order. */
 export const NOTE_WRITE = 'sales.order.note.write';
@@ -45,6 +46,7 @@ export class OrderNotesService {
   constructor(
     private readonly shopify: ShopifyService,
     private readonly audit: AuditService,
+    private readonly shops: ShopContext,
   ) {}
 
   /** The notes on an order, newest last. */
@@ -193,9 +195,58 @@ export class OrderNotesService {
    */
   private async publish(orderId: string): Promise<void> {
     const order = await one<any>(
-      `SELECT id, shopify_gid, notes_published_body FROM sd_orders WHERE id = $1`,
+      `SELECT id, shop_id, shopify_gid, notes_published_body
+         FROM sd_orders WHERE id = $1`,
       [orderId]);
     if (!order?.shopify_gid) return;
+
+    /*
+     * The client this service holds belongs to one store.
+     *
+     * An order from another store sent through it is not a near miss. The
+     * token authenticates against a different shop, so `orderUpdate` either
+     * refuses -- with a message about access that reads exactly like the
+     * missing-scope error handled below, and would send somebody to the
+     * Partner dashboard for a problem that is not there -- or, worse, the
+     * gid resolves to something in *this* store and the note lands on an
+     * order nobody was writing about.
+     *
+     * Checked before Shopify is called, not after. Recorded on the order
+     * the same way a failure is, so it is visible beside the notes rather
+     * than only in the log.
+     *
+     * ---------------------------------------------------------------------
+     * TEMPORARY. **Refusing is not the intended multi-store behaviour** and
+     * must not survive the store registry.
+     *
+     * The right answer is to route: resolve the order's own store, take
+     * that store's Shopify client from the registry, and publish through
+     * it. Refusing is only correct while exactly one client exists and
+     * there is nothing to route to -- which is today, and is why this
+     * branch is currently unreachable.
+     *
+     * FOLLOW-UP (registry phase): replace this block with
+     *   `const client = await this.registry.for(order.shop_id);`
+     * and publish through `client`, deleting the refusal and the error text
+     * it writes. The scoping on `retryFailed` below becomes a grouping by
+     * `shop_id` rather than a filter on one.
+     * ---------------------------------------------------------------------
+     *
+     * `local()` reads the configured store and does not create it. If there
+     * is no row at all the comparison fails too, and failing is the right
+     * way round: publishing to Shopify is not something to do on a guess.
+     */
+    const shop = await this.shops.local();
+    if (order.shop_id !== shop?.id) {
+      await query(
+        `UPDATE sd_orders SET notes_publish_error = $2 WHERE id = $1`,
+        [orderId,
+         'This order belongs to another store, and its notes cannot be '
+         + 'published through this one. Nothing was sent.']);
+      this.log.warn(
+        `not publishing notes for order ${orderId}: it belongs to another store`);
+      return;
+    }
 
     const notes = await query<any>(
       `SELECT n.body, n.created_at, u.full_name AS author_name
@@ -289,10 +340,16 @@ export class OrderNotesService {
     if (!can(p, 'sales.sync.manage')) {
       throw new ForbiddenException('You cannot republish order notes.');
     }
-    const stuck = await query<any>(
+    /* One store's stuck notes, not every store's. The sweep exists because a
+       batch of failures usually has one cause; a batch drawn from two stores
+       would not, and the hundred-row ceiling would quietly spend itself on
+       orders this client cannot publish anyway. */
+    const shop = await this.shops.local();
+    const stuck = shop ? await query<any>(
       `SELECT id FROM sd_orders
-        WHERE notes_publish_error IS NOT NULL AND deleted_at IS NULL
-        LIMIT 100`);
+        WHERE shop_id = $1
+          AND notes_publish_error IS NOT NULL AND deleted_at IS NULL
+        LIMIT 100`, [shop.id]) : [];
     for (const o of stuck) await this.publish(o.id);
     return { attempted: stuck.length };
   }
