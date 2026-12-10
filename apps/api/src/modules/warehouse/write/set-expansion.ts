@@ -97,6 +97,38 @@ export function componentSku(parts: SkuParts, block: string): string {
 }
 
 /**
+ * The six digits, without the channel.
+ *
+ * The digits are the product; the prefix is only the selling channel it is
+ * listed in. `WGS-210007` and `WLS-210007` are one scarf sold in two places,
+ * not two scarves. See `docs/SKU-SCHEME.md`.
+ */
+export function digitsOf(sku: unknown): string | null {
+  const p = parseSku(sku);
+  return p ? p.block + p.tail : null;
+}
+
+/**
+ * Index a catalogue by product, ignoring the channel.
+ *
+ * A list rather than a single entry, because two live items sharing digits is
+ * a catalogue error this must be able to see rather than silently resolve. It
+ * does not happen today -- all 356 live codes carry exactly one item -- and
+ * the day it does, the set reports it instead of picking.
+ */
+export function byDigits(items: CatalogueEntry[]): Map<string, CatalogueEntry[]> {
+  const out = new Map<string, CatalogueEntry[]>();
+  for (const i of items) {
+    const d = digitsOf(i.sku);
+    if (!d) continue;
+    const at = out.get(d) ?? [];
+    at.push(i);
+    out.set(d, at);
+  }
+  return out;
+}
+
+/**
  * Which catalogue item a Shopify line is, if any.
  *
  * Two attempts, in this order, and the order is the whole of the change
@@ -194,16 +226,48 @@ export function bySku(items: CatalogueEntry[]): Map<string, CatalogueEntry> {
  * find afterwards.
  */
 export function componentsOf(
-  set: CatalogueEntry, catalogue: Map<string, CatalogueEntry>,
+  set: CatalogueEntry,
+  catalogue: Map<string, CatalogueEntry>,
+  digits?: Map<string, CatalogueEntry[]>,
 ): { parts: CatalogueEntry[] } | { missing: string[] } {
   const sku = parseSku(set.sku);
   if (!sku || sku.block !== SET_BLOCK) return { missing: [] };
 
-  const wanted = [SCARF_BLOCK, INNER_CAP_BLOCK].map((b) => componentSku(sku, b));
-  const found = wanted.map((s) => catalogue.get(s));
+  const blocks = [SCARF_BLOCK, INNER_CAP_BLOCK];
+  const problems: string[] = [];
 
-  const missing = wanted.filter((_, n) => !found[n]);
-  if (missing.length) return { missing };
+  const found = blocks.map((block): CatalogueEntry | null => {
+    /* The set's own channel first. Where a product is listed whole in one
+       channel this answers, and the behaviour is exactly what it was. */
+    const same = catalogue.get(componentSku(sku, block));
+    if (same) return same;
+
+    /* Then the same product in any other channel.
+     *
+     * This file used to stop at the line above and call the component
+     * missing, on the stated grounds that `WGS-200012` and `WLPOS-200012`
+     * were different products -- Frappé against Frappe. They are not. The
+     * prefix is the selling channel and the digits are the product, so those
+     * two rows are one set listed twice, and the names drifted only because
+     * the rows were created apart.
+     *
+     * Reading them as different products made seven Bamboo colours
+     * unbookable: Shopify sold a set that existed as `WGS-2000NN` while the
+     * only live scarf and inner cap wore `WLPOS-21/220NN`. The order
+     * resolved, the expansion found nothing in `WGS`, and the line came back
+     * refused with stock sitting on the shelf. */
+    const across = digits?.get(block + sku.tail) ?? [];
+    if (across.length === 1) return across[0];
+
+    problems.push(across.length > 1
+      /* Two live items for one product. Picking one would take stock off a
+         row somebody else is counting; say so instead. */
+      ? `${block}${sku.tail} (${across.length} live items share it)`
+      : componentSku(sku, block));
+    return null;
+  });
+
+  if (problems.length) return { missing: problems };
   return { parts: found as CatalogueEntry[] };
 }
 
@@ -221,7 +285,9 @@ export function componentsOf(
  * here knows whether they are the same thing.
  */
 export function expandSets(
-  lines: ResolvedOrderLine[], catalogue: Map<string, CatalogueEntry>,
+  lines: ResolvedOrderLine[],
+  catalogue: Map<string, CatalogueEntry>,
+  digits?: Map<string, CatalogueEntry[]>,
 ): { lines: ExpandedOrderLine[]; unresolved: UnresolvedSet[] } {
   const out: ExpandedOrderLine[] = [];
   const unresolved: UnresolvedSet[] = [];
@@ -239,7 +305,7 @@ export function expandSets(
       continue;
     }
 
-    const result = componentsOf(item, catalogue);
+    const result = componentsOf(item, catalogue, digits);
     if ('missing' in result) {
       /*
        * Reported, and left on the order rather than dropped.
