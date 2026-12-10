@@ -165,7 +165,7 @@ export class WebhookWorker implements OnApplicationShutdown {
         /* Deliberately outside the try that records a failure: by this point
            the event IS processed, and a hydration that cannot reach Shopify
            must not reopen a finished event or push it toward DEAD. */
-        await this.processor.announce(ev.topic, ev.payload).catch((e) =>
+        await this.processor.announce(ev.topic, ev.payload, ev.shop_id).catch((e) =>
           this.log.warn(`event=${ev.id} announce failed (already processed): ${e?.message ?? e}`));
       }
       return true;

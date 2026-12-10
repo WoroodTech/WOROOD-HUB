@@ -155,6 +155,28 @@ export class ShopContext {
     return rows[0] ?? null;
   }
 
+  /**
+   * Which store a shop row stands for.
+   *
+   * The webhook path resolves the store once, at the door, and records the
+   * event under that `shop_id`. Everything downstream is then handed an id
+   * rather than a channel -- but the steps that call Shopify back need the
+   * channel, because the id says which rows to write and the channel says
+   * which store to read from. Those are the same decision and were being made
+   * separately: the event was stored under Global and hydrated from Local.
+   *
+   * Falls back to LOCAL rather than throwing. The callers are best-effort
+   * enrichment that already catch their own errors, and an unknown id there
+   * should degrade to the old single-store behaviour, not fail an event that
+   * has already been applied.
+   */
+  async channelOf(shopId: string | null | undefined): Promise<Channel> {
+    if (!shopId) return 'LOCAL';
+    const row = await one<{ channel: string }>(
+      `SELECT channel FROM sd_shops WHERE id = $1`, [shopId]);
+    return String(row?.channel ?? '').toUpperCase() === 'GLOBAL' ? 'GLOBAL' : 'LOCAL';
+  }
+
   /** The channels that actually have an active row, in a stable order. */
   async channels(): Promise<Channel[]> {
     const rows = await query<{ channel: Channel }>(
